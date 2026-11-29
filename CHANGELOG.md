@@ -45,6 +45,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   finished, and what it left went out with the next request.** A dropped
   link now ends its session, and a disconnect already scheduled for that
   link no longer cuts off the next session instead. (ESP32, #207)
+- **With `cca_source: ble`, a CCA request made while another was still
+  connecting or disconnecting never ran.** Each request opens its own
+  Bluetooth link, and the next one started as soon as the last link was
+  told to close, before it had closed. ESPHome refuses to connect then,
+  so the request sat unanswered and its leftovers went out with the one
+  after it. A request now waits until the link before it has closed.
+  (ESP32, #PR)
 
 ## [2.5.2] - 2026-11-29
 

@@ -115,7 +115,7 @@ void TigoWebServer::ble_loop_() {
 
   if (this->ble_awaiting_response_ && (millis() - this->ble_last_command_time_ > 60000)) {
     ESP_LOGW(BLE_TAG, "Response timeout — no reply for request %s", this->ble_last_command_.c_str());
-    this->ble_awaiting_response_ = false;
+    this->ble_abort_session_();
   }
 
   // Deferred auto-disconnect after a one-shot refresh (kept out of the BLE callback).
@@ -182,6 +182,7 @@ void TigoWebServer::ble_handle_connect_(esp_ble_gattc_cb_param_t *param) {
     this->ble_connected_ = true;
   } else {
     ESP_LOGW(BLE_TAG, "Connection failed: %d", param->open.status);
+    this->ble_abort_session_();
   }
 }
 
@@ -507,6 +508,7 @@ void TigoWebServer::ble_process_response_(const psram_string &data) {
   if (wire::is_unauthorized(data)) {
     ESP_LOGW(BLE_TAG, "CCA rejected '%s' (bad/expired sid): %s", this->ble_last_command_.c_str(),
              data.c_str());
+    this->ble_abort_session_();
     return;
   }
 
@@ -577,6 +579,21 @@ void TigoWebServer::ble_process_response_(const psram_string &data) {
   // command like NETWORK_INFO follows DEVICE_INFO; let that one disconnect instead).
   if (this->ble_pending_protected_cmd_.empty() && this->ble_deferred_command_.empty())
     this->ble_arm_auto_disconnect_();
+}
+
+void TigoWebServer::ble_abort_session_() {
+  // A session that cannot finish (the connect failed, the CCA refused the sid, no reply came).
+  // Nothing else ends it: left alone, a one-shot session holds the link — the phone app is
+  // locked out and queued network commands wait for a disconnect that never comes — and its
+  // queued DEVICE_INFO is sent again on top of the next session's.
+  this->ble_command_queue_.clear();
+  this->ble_pending_protected_cmd_.clear();
+  this->ble_pending_protected_params_.clear();
+  this->ble_deferred_time_ = 0;
+  this->ble_deferred_command_.clear();
+  this->ble_deferred_params_.clear();
+  this->ble_awaiting_response_ = false;
+  this->ble_arm_auto_disconnect_();  // deferred: this also runs from the GATT callback
 }
 
 void TigoWebServer::ble_arm_auto_disconnect_() {

@@ -233,6 +233,7 @@ class TigoWebServer : public Component
   void ble_generate_session_key_(uint32_t uts);
   void ble_process_response_(const psram_string &data);
   void ble_arm_auto_disconnect_();
+  void ble_abort_session_();
   void ble_store_cca_info_(const psram_string &raw_device_info);
   void ble_store_network_(const psram_string &raw_network_info);
   void ble_persist_load_();  // restore cca_info_json_/cca_network_json_ from NVS at boot

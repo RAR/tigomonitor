@@ -188,9 +188,17 @@ void TigoWebServer::ble_handle_connect_(esp_ble_gattc_cb_param_t *param) {
 
 void TigoWebServer::ble_handle_disconnect_() {
   ESP_LOGI(BLE_TAG, "Disconnected from Tigo CCA");
+  // Still marked up means the link dropped under the session: cca_ble_disconnect() marks it
+  // down when it closes it, before this event arrives. A session that loses its link can't
+  // finish, and nothing else ends it (the reply timeout runs only while a request is in
+  // flight), so end it here. A disconnect we asked for is left alone: the next session may
+  // have started before its event arrives.
+  const bool dropped = this->ble_connected_;
   this->ble_connected_ = false;
   this->ble_ready_ = false;
   this->ble_response_buffer_.clear();
+  if (dropped)
+    this->ble_abort_session_();
 }
 
 // ---------------------------------------------------------------------------
@@ -582,7 +590,8 @@ void TigoWebServer::ble_process_response_(const psram_string &data) {
 }
 
 void TigoWebServer::ble_abort_session_() {
-  // A session that cannot finish (the connect failed, the CCA refused the sid, no reply came).
+  // A session that cannot finish (the connect failed, the link dropped, the CCA refused the
+  // sid, no reply came).
   // Nothing else ends it: left alone, a one-shot session holds the link — the phone app is
   // locked out and queued network commands wait for a disconnect that never comes — and its
   // queued DEVICE_INFO is sent again on top of the next session's.
@@ -593,10 +602,14 @@ void TigoWebServer::ble_abort_session_() {
   this->ble_deferred_command_.clear();
   this->ble_deferred_params_.clear();
   this->ble_awaiting_response_ = false;
-  if (this->ble_connected_)
+  if (this->ble_connected_) {
     this->ble_arm_auto_disconnect_();  // deferred: this also runs from the GATT callback
-  else
-    this->ble_auto_disconnect_ = false;  // no link to drop; don't let a scheduled disconnect hit the next session
+  } else {
+    // No link to drop, so don't let a scheduled disconnect hit the next session. One may
+    // already be set: the link can drop in the 500 ms after the last reply arms it.
+    this->ble_auto_disconnect_ = false;
+    this->ble_disconnect_at_ = 0;
+  }
 }
 
 void TigoWebServer::ble_arm_auto_disconnect_() {

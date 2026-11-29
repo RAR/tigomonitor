@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A node you removed came back after a reboot.** Saving the node table
+  rewrote only as many slots as the table now fills, so the old last record
+  stayed in flash and the next boot read it back: the removed node returned,
+  or another node was listed twice. The slots past the end are now cleared.
+  A node that already came back this way is saved again with the rest:
+  remove it once more after updating and it stays gone. (ESP32, #202)
+- **A `|` in a panel or string label could put the monitor in a boot
+  loop.** The node table is stored with `|` between fields, so a label
+  holding one (from the Tigo cloud layout, the CCA or an imported backup)
+  shifted the fields, and every boot then stopped on reading part of the
+  label as a number. A `|` is now saved as a space, and a record already
+  damaged this way is skipped with a warning. (ESP32, #203)
+- **With `reset_at_midnight`, a midnight the monitor missed is made up.**
+  If it was off, restarting or without the time over midnight, that day
+  never reached the daily history, and Total Energy In/Out kept counting
+  from its total through the next day. On its first valid time after a
+  start, it now archives the day the totals were counted on and resets
+  them. (ESP32, #205)
+- **A crash or power cut lost up to an hour of energy, and Home Assistant
+  could count part of it twice.** The totals were saved hourly, so after a
+  crash they came back lower than Home Assistant last saw; a large enough
+  fall reads there as a meter reset, and the restored value is added again.
+  They are now saved every 5 minutes. A value that hasn't changed isn't
+  written again, so the extra writes happen only while the array produces.
+  (ESP32, #204)
+
 ## [2.5.2] - 2026-11-29
 
 ### Added

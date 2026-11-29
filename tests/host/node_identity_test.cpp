@@ -325,7 +325,39 @@ static void test_import_merges_an_alias_and_skips_no_address() {
         im.events[1].first == ImportEvent::no_address);
 }
 
+// A stored record is '|'-delimited, so a '|' in a label must not reach it.
+static void test_record_field_keeps_the_delimiter_out() {
+  std::printf("record field\n");
+  char rec[32];
+  size_t pos = 0;
+  append_record_field(rec, sizeof(rec), pos, "0004");
+  append_record_field(rec, sizeof(rec), pos, "A|1\n");
+  append_record_field(rec, sizeof(rec), pos, "1", true);
+  CHECK(std::string(rec) == "0004|A 1 |1");
+
+  char tiny[6];  // a record that does not fit is cut, never overrun
+  pos = 0;
+  append_record_field(tiny, sizeof(tiny), pos, "abcdefgh");
+  append_record_field(tiny, sizeof(tiny), pos, "x", true);
+  CHECK(std::string(tiny) == "abcde");
+}
+
+// The index is read with no exceptions to fall back on: text must be refused, not thrown at.
+static void test_record_index_refuses_text() {
+  std::printf("record index\n");
+  int v = 99;
+  CHECK(parse_record_index("12", v) && v == 12);
+  CHECK(parse_record_index("-1", v) && v == -1);
+  CHECK(!parse_record_index("A", v));
+  CHECK(!parse_record_index("", v));
+  CHECK(!parse_record_index("3x", v));
+  CHECK(!parse_record_index("-2", v));
+  CHECK(v == -1);  // a refusal leaves the value alone
+}
+
 int main() {
+  test_record_field_keeps_the_delimiter_out();
+  test_record_index_refuses_text();
   test_unchanged_frame_is_a_no_op();
   test_two_panels_swap_addresses();
   test_rotation_split_across_frames();

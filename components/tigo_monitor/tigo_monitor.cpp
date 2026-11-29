@@ -2297,7 +2297,10 @@ void TigoMonitorComponent::load_node_table() {
         // Determine sensor index position based on format
         int sensor_idx_pos = (parts.size() >= 10) ? 4 : 3;  // Old format with frame09 at position 3
         if (sensor_idx_pos < parts.size()) {
-          node.sensor_index = std::stoi(parts[sensor_idx_pos]);
+          if (!node_identity::parse_record_index(parts[sensor_idx_pos].c_str(), node.sensor_index)) {
+            ESP_LOGW(TAG, "Skipping node table slot %d: no sensor index in its record", i);
+            continue;
+          }
           node.is_persistent = true;
         } else {
           continue;  // Skip malformed entry
@@ -2382,17 +2385,18 @@ void TigoMonitorComponent::save_node_table() {
     
     // Format node data into buffer - use snprintf for efficiency
     // Format: "addr|long_addr|checksum|sensor_index|cca_label|cca_string|cca_mppt|cca_channel|cca_validated"
-    char node_data[256];
-    snprintf(node_data, sizeof(node_data), "%s|%s|%s|%d|%s|%s|%s|%s|%d",
-             node.addr.c_str(),
-             node.long_address.c_str(),
-             node.checksum.c_str(),
-             node.sensor_index,
-             node.cca_label.c_str(),
-             node.cca_string_label.c_str(),
-             node.cca_mppt_label.c_str(),
-             node.cca_channel.c_str(),
-             node.cca_validated ? 1 : 0);
+    // Field by field, not one snprintf: a '|' inside a label must not become a delimiter.
+    char node_data[256] = {0};
+    char index_text[12];
+    snprintf(index_text, sizeof(index_text), "%d", node.sensor_index);
+    size_t pos = 0;
+    for (const char *field : {node.addr.c_str(), node.long_address.c_str(), node.checksum.c_str(),
+                              (const char *) index_text, node.cca_label.c_str(),
+                              node.cca_string_label.c_str(), node.cca_mppt_label.c_str(),
+                              node.cca_channel.c_str()}) {
+      node_identity::append_record_field(node_data, sizeof(node_data), pos, field);
+    }
+    node_identity::append_record_field(node_data, sizeof(node_data), pos, node.cca_validated ? "1" : "0", true);
     
     auto save = this->cached_pref_<char[256]>(hash);
     save.save(&node_data);

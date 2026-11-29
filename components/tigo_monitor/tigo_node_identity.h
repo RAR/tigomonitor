@@ -20,10 +20,35 @@
 // firmware.
 
 #include <cstddef>
+#include <cstdlib>
 
 namespace esphome {
 namespace tigo_monitor {
 namespace node_identity {
+
+// The node table is stored one '|'-delimited record per node. A label can come from the Tigo
+// cloud, the CCA or an imported backup, and none of those forbid '|': written as it is, it
+// shifts every later field, and the next boot read a label where the sensor index should be.
+//
+// Append one field to the record in dst (always left NUL-terminated), turning '|' and control
+// characters into spaces, then the delimiter unless it is the last field.
+inline void append_record_field(char *dst, size_t cap, size_t &pos, const char *src, bool last = false) {
+  for (; *src != '\0' && pos + 1 < cap; src++) {
+    dst[pos++] = (*src == '|' || static_cast<unsigned char>(*src) < 0x20) ? ' ' : *src;
+  }
+  if (!last && pos + 1 < cap) dst[pos++] = '|';
+  dst[pos] = '\0';
+}
+
+// The sensor index of a stored record: a whole number, -1 (not assigned yet) or more.
+// std::stoi() is not usable here: the firmware has no exceptions, so text aborts it.
+inline bool parse_record_index(const char *s, int &out) {
+  char *end = nullptr;
+  long v = std::strtol(s, &end, 10);
+  if (end == s || *end != '\0' || v < -1 || v > 65535) return false;
+  out = static_cast<int>(v);
+  return true;
+}
 
 template<class Node> bool has_cca_metadata(const Node &n) {
   return !n.cca_label.empty() || !n.cca_string_label.empty() || !n.cca_mppt_label.empty() ||

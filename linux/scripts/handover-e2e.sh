@@ -111,6 +111,8 @@ records=$(python3 -c "import json; print(json.dumps([{'mac': '04C05BFE%08X' % (i
 expect "a bad record is refused" \
   "$(code POST 18452 /api/master/taps/handover '{"from": "1201", "to": "1202", "records": [{"mac": "04C05BFE00000001", "addr": "0001"}]}')" 400
 expect "the check counts the given list" "$(body POST 18452 /api/master/taps/handover "{\"from\": \"1201\", \"to\": \"1202\", \"records\": $records}" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['dry_run'], d['count'])")" "True 20"
+# The check runs as a job, as above; the handover is refused (409) until it ends.
+wait_for 30 18452 "d['table']['edit']['finished'] and d['table']['edit']['kind'] == 'handover'"
 expect "the handover starts" "$(code POST 18452 /api/master/taps/handover "{\"from\": \"1201\", \"to\": \"1202\", \"dry_run\": false, \"records\": $records}")" 200
 wait_for 30 18452 "d['table']['edit']['finished'] and d['table']['edit']['kind'] == 'handover' and not d['table']['edit']['dry_run']"
 expect "it finished" "$(master 18452 "d['table']['edit']['ok']")" True

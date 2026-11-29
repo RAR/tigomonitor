@@ -2549,10 +2549,17 @@ void TigoMonitorComponent::check_midnight_reset() {
   }
   
   int current_day = now.day_of_year;
-  
+  uint32_t today_key = (now.year * 10000) + (now.month * 100) + now.day_of_month;
+
+  // Midnight passed while the monitor was off, restarting or had no clock: this is the first
+  // valid time since boot and the restored totals belong to an earlier day (current_day_key_).
+  // Without this they were never archived and counted on as today's.
+  bool missed_midnight = last_reset_day_ == -1 && current_day_key_ != 0 && current_day_key_ != today_key;
+
   // Check if we've crossed into a new day
-  if (last_reset_day_ != -1 && last_reset_day_ != current_day) {
-    ESP_LOGI(TAG, "Midnight detected - archiving yesterday's energy and resetting (day %d -> %d)", last_reset_day_, current_day);
+  if (missed_midnight || (last_reset_day_ != -1 && last_reset_day_ != current_day)) {
+    ESP_LOGI(TAG, "%s - archiving yesterday's energy and resetting (day %d -> %d)",
+             missed_midnight ? "Midnight passed while down" : "Midnight detected", last_reset_day_, current_day);
     
 #ifdef USE_ESP_IDF
     // Log heap before midnight reset operations
@@ -2567,6 +2574,9 @@ void TigoMonitorComponent::check_midnight_reset() {
     time_t yesterday_timestamp = now.timestamp - 86400;  // Subtract 24 hours (86400 seconds)
     auto yesterday_time = ESPTime::from_epoch_local(yesterday_timestamp);
     uint32_t yesterday_key = (yesterday_time.year * 10000) + (yesterday_time.month * 100) + yesterday_time.day_of_month;
+    if (missed_midnight) {
+      yesterday_key = current_day_key_;  // the day the totals were counted on, however long ago
+    }
     
     float yesterday_production = total_energy_out_kwh_ - energy_at_day_start_;
     if (yesterday_production > 0.0f) {
@@ -2597,7 +2607,7 @@ void TigoMonitorComponent::check_midnight_reset() {
     }
     
     // Update current_day_key to today
-    current_day_key_ = (now.year * 10000) + (now.month * 100) + now.day_of_month;
+    current_day_key_ = today_key;
     
     // Now reset total energy (without saving to flash yet)
     total_energy_in_kwh_ = 0.0f;

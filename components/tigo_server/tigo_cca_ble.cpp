@@ -72,19 +72,20 @@ void TigoWebServer::ble_setup_() {
 
 void TigoWebServer::ble_loop_() {
   // Web-server task asked for a refresh — run it here so the connect()/queue calls
-  // happen on the main loop, not the httpd task.
-  if (this->ble_refresh_requested_.exchange(false)) {
+  // happen on the main loop, not the httpd task. Each request waits while a link is
+  // opening, open or closing (see ble_link_busy_()); a request is kept until then, not dropped.
+  if (!this->ble_link_busy_() && this->ble_refresh_requested_.exchange(false)) {
     this->cca_ble_refresh_once();
   }
-  if (this->ble_discovery_start_requested_.exchange(false)) {
+  if (!this->ble_link_busy_() && this->ble_discovery_start_requested_.exchange(false)) {
     this->cca_start_discovery();
   }
-  if (this->ble_discovery_poll_requested_.exchange(false)) {
+  if (!this->ble_link_busy_() && this->ble_discovery_poll_requested_.exchange(false)) {
     this->cca_poll_discovery_status();
   }
   // Drain one queued network command per loop, and only when idle, so requests don't
   // stack overlapping connects (each is a one-shot connect → … → auto-disconnect).
-  if (!this->ble_connected_) {
+  if (!this->ble_link_busy_()) {
     std::string net_cmd, net_params;
     {
       std::lock_guard<std::mutex> lock(this->ble_net_req_mutex_);
@@ -609,6 +610,22 @@ void TigoWebServer::ble_abort_session_() {
     // already be set: the link can drop in the 500 ms after the last reply arms it.
     this->ble_auto_disconnect_ = false;
     this->ble_disconnect_at_ = 0;
+  }
+}
+
+bool TigoWebServer::ble_link_busy_() {
+  // A link is opening, open or still closing, so a new session must wait. ESPHome's connect()
+  // refuses each of these states and returns without an event, so a session started now never
+  // gets a link: it neither runs nor ends. ble_connected_ can't tell: cca_ble_disconnect()
+  // clears it at once, and the link stays closing until its CLOSE_EVT.
+  switch (this->parent()->state()) {
+    case esp32_ble_tracker::ClientState::CONNECTING:
+    case esp32_ble_tracker::ClientState::CONNECTED:
+    case esp32_ble_tracker::ClientState::ESTABLISHED:
+    case esp32_ble_tracker::ClientState::DISCONNECTING:
+      return true;
+    default:
+      return false;
   }
 }
 

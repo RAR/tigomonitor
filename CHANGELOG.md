@@ -34,6 +34,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   They are now saved every 5 minutes. A value that hasn't changed isn't
   written again, so the extra writes happen only while the array produces.
   (ESP32, #204)
+- **With `cca_source: ble`, a CCA request that couldn't finish blocked the
+  ones after it.** When the connect failed, the CCA refused the session or
+  no reply came, the session never ended. If the link was up the monitor
+  kept it, so the Tigo app couldn't reach the CCA and queued requests
+  waited behind it; either way, the request's leftovers went out again
+  with the next one. Such a session now ends, and its link is dropped.
+  (ESP32, #201)
+- **With `cca_source: ble`, a request whose Bluetooth link dropped never
+  finished, and what it left went out with the next request.** A dropped
+  link now ends its session, and a disconnect already scheduled for that
+  link no longer cuts off the next session instead. (ESP32, #PR)
 
 ## [2.5.2] - 2026-11-29
 

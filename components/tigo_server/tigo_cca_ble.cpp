@@ -593,7 +593,10 @@ void TigoWebServer::ble_abort_session_() {
   this->ble_deferred_command_.clear();
   this->ble_deferred_params_.clear();
   this->ble_awaiting_response_ = false;
-  this->ble_arm_auto_disconnect_();  // deferred: this also runs from the GATT callback
+  if (this->ble_connected_)
+    this->ble_arm_auto_disconnect_();  // deferred: this also runs from the GATT callback
+  else
+    this->ble_auto_disconnect_ = false;  // no link to drop; don't let a scheduled disconnect hit the next session
 }
 
 void TigoWebServer::ble_arm_auto_disconnect_() {

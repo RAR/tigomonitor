@@ -32,6 +32,8 @@
 namespace esphome {
 namespace tigo_monitor {
 
+static const unsigned long ENERGY_SAVE_INTERVAL_MS = 5UL * 60UL * 1000UL;
+
 static const char *const TAG = "tigo_monitor";
 
 #ifdef USE_ESP_IDF
@@ -1896,15 +1898,14 @@ void TigoMonitorComponent::publish_sensor_data() {
       update_daily_energy(total_energy_out_kwh_);
       publish_energy_today_();
       
-      // Save energy data at the top of each hour to reduce flash wear
+      // Save every few minutes: a crash or power cut loses what was not saved, and the totals
+      // then come back lower than Home Assistant last saw them. Unchanged values (at night) are
+      // not rewritten, so this costs flash writes only while producing.
       static unsigned long last_save_time = 0;
-      unsigned long hours_elapsed = current_time / 3600000;  // Hours since boot
-      unsigned long last_save_hour = last_save_time / 3600000;
-      
-      if (hours_elapsed > last_save_hour) {
+      if (current_time - last_save_time >= ENERGY_SAVE_INTERVAL_MS) {
         save_energy_data();
         last_save_time = current_time;
-        ESP_LOGI(TAG, "Energy data saved at hour boundary");
+        ESP_LOGD(TAG, "Energy data saved");
       }
     }
   } else if (energy_in_sum_sensor_ != nullptr || energy_out_sum_sensor_ != nullptr || energy_today_sensor_ != nullptr) {
@@ -1950,15 +1951,14 @@ void TigoMonitorComponent::publish_sensor_data() {
     update_daily_energy(total_energy_out_kwh_);
     publish_energy_today_();
     
-    // Save energy data at the top of each hour to reduce flash wear
+    // Save every few minutes: a crash or power cut loses what was not saved, and the totals
+    // then come back lower than Home Assistant last saw them. Unchanged values (at night) are
+    // not rewritten, so this costs flash writes only while producing.
     static unsigned long last_save_time_standalone = 0;
-    unsigned long hours_elapsed = current_time / 3600000;  // Hours since boot
-    unsigned long last_save_hour = last_save_time_standalone / 3600000;
-    
-    if (hours_elapsed > last_save_hour) {
+    if (current_time - last_save_time_standalone >= ENERGY_SAVE_INTERVAL_MS) {
       save_energy_data();
       last_save_time_standalone = current_time;
-      ESP_LOGI(TAG, "Energy data saved at hour boundary");
+      ESP_LOGD(TAG, "Energy data saved");
     }
   }
   

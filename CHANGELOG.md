@@ -44,7 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **With `cca_source: ble`, a request whose Bluetooth link dropped never
   finished, and what it left went out with the next request.** A dropped
   link now ends its session, and a disconnect already scheduled for that
-  link no longer cuts off the next session instead. (ESP32, #PR)
+  link no longer cuts off the next session instead. (ESP32, #207)
 
 ## [2.5.2] - 2026-11-29
 

@@ -51,7 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   told to close, before it had closed. ESPHome refuses to connect then,
   so the request sat unanswered and its leftovers went out with the one
   after it. A request now waits until the link before it has closed.
-  (ESP32, #PR)
+  (ESP32, #208)
 
 ## [2.5.2] - 2026-11-29
 

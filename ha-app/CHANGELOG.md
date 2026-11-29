@@ -4,6 +4,28 @@ What changed in the TigoMonitor app at each release, and anything you need
 to do. Each release's full notes are on
 [GitHub](https://github.com/RAR/tigomonitor/releases).
 
+## 2.5.2
+
+Nothing to do. The project's repository is now RAR/tigomonitor: keep the
+address you added the app from in your app store repositories. Adding the
+new one as well installs a second, empty app instead of updating this one.
+
+- **Setup no longer says a web password is how to finish.** Home Assistant
+  signs you in before it shows the page, yet System setup's last step, the
+  setup banner and Settings all pushed a password. They now say one is only
+  needed if you give port 8080 a host port.
+- **Today's energy in Home Assistant.** With MQTT set up, a new **Energy
+  today** sensor counts output energy since local midnight, the page's
+  "Today" figure, and starts again at zero each night.
+- **The device page names TigoMonitor as the maker**, not the repository's
+  old name. It changes with this update.
+- **The app's log says what the Configuration tab gave**, as a line such as
+  `Configuration: dangerous options on, debug logging off`.
+- **When the app runs the bus, a late reply is no longer taken as the answer
+  to the next request**, which could leave it one exchange behind a TAP.
+
+[All of 2.5.2's changes](https://github.com/RAR/tigomonitor/releases/tag/v2.5.2)
+
 ## 2.5.1
 
 Nothing to do, unless you turned on dangerous options in the app's

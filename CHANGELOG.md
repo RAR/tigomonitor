@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.2] - 2026-11-29
+
 ### Added
 
 - **The Home Assistant app's log says what its Configuration tab gave.**
@@ -1553,7 +1555,8 @@ None - All changes are backward compatible. Web authentication and API tokens ar
 ## Initial Development
 Previous commits were part of the initial development phase. This is the first official release with comprehensive feature set and documentation.
 
-[Unreleased]: https://github.com/RAR/tigomonitor/compare/v2.5.1...HEAD
+[Unreleased]: https://github.com/RAR/tigomonitor/compare/v2.5.2...HEAD
+[2.5.2]: https://github.com/RAR/tigomonitor/compare/v2.5.1...v2.5.2
 [2.5.1]: https://github.com/RAR/tigomonitor/compare/v2.5.0...v2.5.1
 [2.5.0]: https://github.com/RAR/tigomonitor/compare/v2.4.0...v2.5.0
 [2.4.0]: https://github.com/RAR/tigomonitor/compare/v2.3.0...v2.4.0

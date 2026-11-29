@@ -2272,6 +2272,7 @@ void TigoMonitorComponent::load_node_table() {
     char node_data[256] = {0};
     
     if (restore.load(&node_data) && strlen(node_data) > 0) {
+      node_slots_used_ = i + 1;  // any non-empty slot, parsed or not, is one a later save must clear
       // Format: "addr|long_addr|checksum|barcode|sensor_index"
       std::string node_str(node_data);
       std::vector<std::string> parts;
@@ -2369,21 +2370,6 @@ void TigoMonitorComponent::save_node_table() {
   char pref_key[32];
   char empty_data[256] = {0};
   
-  // Count persistent nodes first
-  int persistent_count = 0;
-  for (const auto &node : node_table_) {
-    if (node.is_persistent) persistent_count++;
-  }
-  
-  // Only clear slots we'll actually use (avoid creating excess preference handles)
-  int slots_needed = std::max(persistent_count, 1);  // At least 1 slot for cleanup
-  for (int i = 0; i < slots_needed && i < number_of_devices_; i++) {
-    snprintf(pref_key, sizeof(pref_key), "node_%d", i);
-    uint32_t hash = esphome::fnv1_hash(pref_key);
-    auto save = this->cached_pref_<char[256]>(hash);
-    save.save(&empty_data);
-  }
-  
   // Save current persistent nodes
   int i = 0;
   int saved_count = 0;
@@ -2413,7 +2399,16 @@ void TigoMonitorComponent::save_node_table() {
     saved_count++;
     i++;
   }
-  
+
+  // The table shrank (a removed node, a folded alias, a smaller import): clear the slots it
+  // no longer fills, or load_node_table() brings their old records back on the next boot.
+  for (int stale = i; stale < node_slots_used_ && stale < number_of_devices_; stale++) {
+    snprintf(pref_key, sizeof(pref_key), "node_%d", stale);
+    auto save = this->cached_pref_<char[256]>(esphome::fnv1_hash(pref_key));
+    save.save(&empty_data);
+  }
+  node_slots_used_ = i;
+
   ESP_LOGD(TAG, "Saved %d node table entries", saved_count);
 }
 
@@ -2670,6 +2665,8 @@ void TigoMonitorComponent::reset_node_table() {
     save.save(&empty_data);
   }
   
+  node_slots_used_ = 0;
+
   // Clear the device sensor index cache
   created_devices_.clear();
   

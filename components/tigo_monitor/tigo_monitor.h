@@ -1124,6 +1124,7 @@ class TigoMonitorComponent : public PollingComponent, public uart::UARTDevice {
 #endif
   bool frame_started_ = false;
   int number_of_devices_ = 5;
+  int node_slots_used_ = 0;  // node_N preference slots that hold a record (load/save_node_table)
   // CCA metadata of panels that lost their short address in a renumbering and
   // have not been announced at their new one yet. See tigo_node_identity.h.
   node_vector<NodeTableData> parked_cca_;

@@ -6,6 +6,7 @@ that moves one and not the other offers an update that installs the old
 monitor, or a new monitor no one is told about. Plain text, no YAML library:
 the dev container has none.
 """
+import json
 import re
 import sys
 from pathlib import Path
@@ -37,6 +38,12 @@ expect("run.sh starts it on that port", "--port 8080" in (root / "ha-app/run.sh"
 # The CCA page over Bluetooth reaches BlueZ through the host's system D-Bus;
 # without it, every Bluetooth request fails "cannot reach the system bus".
 expect("the host's D-Bus, for the CCA page over Bluetooth", bool(re.search(r"^host_dbus:\s*true\s*$", config, re.M)), True)
+# The TigoMonitor integration (HACS) is released with the app: HACS offers
+# the integration's version, and the app expects that one's services.
+manifest = json.loads((root / "custom_components/tigomonitor/manifest.json").read_text()) \
+    if (root / "custom_components/tigomonitor/manifest.json").is_file() else {}
+expect("the integration's domain", manifest.get("domain"), "tigomonitor")
+expect("the integration is this release", manifest.get("version"), version)
 
 # The Supervisor counts an app with any healthcheck in its image as started
 # only once Docker reports it healthy or unhealthy. HEALTHCHECK NONE still

@@ -1,0 +1,62 @@
+# The TigoMonitor integration (custom_components/tigomonitor), which lets the
+# Home Assistant app reach the CCA through Home Assistant's Bluetooth:
+# Home Assistant's own checks on it (hassfest), HACS's checks on the
+# repository as an integration, and its tests in Home Assistant's test
+# harness. The protocol and session it runs are also tested on the host by
+# pi.yml (tests/host/ha_integration_*_test.py).
+name: Home Assistant integration
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "custom_components/**"
+      - "tests/ha_integration/**"
+      - "linux/tools/fake_link.py"
+      - "linux/tools/mock_cca.py"
+      - "hacs.json"
+      - "requirements_test.txt"
+      - ".github/workflows/ha-integration.yml"
+  pull_request:
+    paths:
+      - "custom_components/**"
+      - "tests/ha_integration/**"
+      - "linux/tools/fake_link.py"
+      - "linux/tools/mock_cca.py"
+      - "hacs.json"
+      - "requirements_test.txt"
+      - ".github/workflows/ha-integration.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  hassfest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: home-assistant/actions/hassfest@master
+
+  hacs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hacs/action@main
+        with:
+          category: integration
+          # The integration has no icon in Home Assistant's brands repository.
+          ignore: brands
+
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements_test.txt
+      # Home Assistant's bluetooth and usb components' own packages, which
+      # the harness leaves out, as the installed version's manifests pin them.
+      - run: pip install $(python tests/ha_integration/component_requirements.py)
+      - run: pytest tests/ha_integration -q

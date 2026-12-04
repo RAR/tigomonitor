@@ -19,7 +19,7 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.service import async_register_admin_service
 
-from .const import ALLOWED_COMMANDS, API, CCA_PREFIX, DOMAIN, SERVICE_REQUEST, SERVICE_SCAN
+from .const import ALLOWED_COMMANDS, API, CCA_PREFIX, COMMAND_PARAMS, DOMAIN, SERVICE_REQUEST, SERVICE_SCAN
 from .link import connect_cca, scanner_name, source_of
 from .session import run_session
 
@@ -57,10 +57,17 @@ def scan_response(hass: HomeAssistant) -> dict[str, Any]:
     return {"api": API, "scanners": bluetooth.async_scanner_count(hass, connectable=True), "devices": devices}
 
 
+def params_allowed(cmd: str, params: str) -> bool:
+    pattern = COMMAND_PARAMS.get(cmd)
+    return pattern.fullmatch(params) is not None if pattern else params == ""
+
+
 async def request_response(hass: HomeAssistant, mac: str | None, commands: list[dict]) -> dict[str, Any]:
     for command in commands:
         if command["cmd"] not in ALLOWED_COMMANDS:
             raise ServiceValidationError(f"{command['cmd']} is not a command TigoMonitor sends")
+        if not params_allowed(command["cmd"], command.get("params", "")):
+            raise ServiceValidationError(f"those aren't params TigoMonitor sends with {command['cmd']}")
     out: dict[str, Any] = {"api": API, "mac": "", "source": "", "device_info": None, "replies": {}, "error": None}
     if bluetooth.async_scanner_count(hass, connectable=True) == 0:
         out["error"] = NO_SCANNER

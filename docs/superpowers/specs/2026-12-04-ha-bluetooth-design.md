@@ -135,8 +135,12 @@ How people get it:
 - **Discovery through the Supervisor**, not a Bluetooth matcher. We don't
   know what the CCA's advertisement carries apart from its 04:C0:5B address
   prefix, and Home Assistant's matchers can't match on an address. The app
-  announces itself, so a discovered card appears as soon as the integration
-  is installed.
+  announces itself, so a discovered card appears soon after the integration
+  is installed. It announces only once Home Assistant lists the integration
+  among its installed ones (`/api/config/config_entries/flow_handlers`).
+  Announced without it, Home Assistant logs "Cannot find integration" every
+  time the Supervisor passes the offer on. (Changed in the final review; the
+  first build posted from `run.sh` on every start.)
 - **The services are versioned.** Both responses carry `"api": 1`. The app
   treats any other number as "update the TigoMonitor integration", with the
   same link.
@@ -241,10 +245,11 @@ next to the app's `repository.yaml`.
   - Passes `--ha-bluetooth` when the daemon's `--help` lists it and
     `SUPERVISOR_TOKEN` is set. This is the same pattern as
     `--trust-ingress`.
-  - Once per start, posts `{"service": "tigomonitor", "config": {}}` to
-    `http://supervisor/discovery`. A failure is logged and doesn't stop the
-    app.
   - The token stays in the environment and never goes on a command line.
+- **The offer:** the daemon posts `{"service": "tigomonitor", "config": {}}`
+  to `http://supervisor/discovery`, once a run, when the services are missing
+  but the flow handlers list `tigomonitor`. It checks every 60 s while idle
+  too, so the card appears without anyone opening the CCA page.
 - **The daemon, `--ha-bluetooth`:**
   - `CcaBle` keeps its job queue, cache and results. What changes is how a
     job runs:

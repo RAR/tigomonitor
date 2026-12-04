@@ -63,7 +63,19 @@ static void test_scan() {
   CHECK(!parse_scan("nope", api, scanners, seen));
 }
 
+static void test_wrong_types() {
+  std::puts("a field of the wrong type is read as missing, never thrown on the worker thread");
+  auto r = parse_reply(R"({"service_response":{"api":"1","mac":7,"replies":{"A":1},"error":false}})");
+  CHECK(r.ok && r.api == 0 && r.mac.empty() && r.replies.empty() && r.error.empty());
+  int api = 9, scanners = 9;
+  std::vector<Seen> seen;
+  CHECK(parse_scan(R"({"service_response":{"api":1.5,"scanners":"2","devices":[{"mac":"04:C0:5B:12:34:56","rssi":"-61","age_s":null}]}})",
+                   api, scanners, seen));
+  CHECK(api == 0 && scanners == 0 && seen.size() == 1 && seen[0].rssi == 0 && seen[0].age_s == 0);
+}
+
 int main() {
+  test_wrong_types();
   test_services();
   test_request_body();
   test_reply();

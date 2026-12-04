@@ -44,8 +44,24 @@ inline std::string request_body(const std::string &mac,
   return body.dump();
 }
 
+// Typed reads that never throw: these run on the CCA worker thread, where an
+// exception would end the daemon. A field of the wrong type reads as missing.
 inline std::string str_or_empty(const nlohmann::json &j, const char *key) {
   return j.contains(key) && j[key].is_string() ? j[key].get<std::string>() : "";
+}
+inline int64_t int_or_zero(const nlohmann::json &j, const char *key) {
+  return j.contains(key) && j[key].is_number_integer() ? j[key].get<int64_t>() : 0;
+}
+
+// From GET /api/config/config_entries/flow_handlers: is the integration
+// installed (set up or not)? Its setup is offered only then: offered without
+// it, Home Assistant logs an error each time.
+inline bool has_flow_handler(const std::string &handlers_json) {
+  auto j = nlohmann::json::parse(handlers_json, nullptr, false);
+  if (!j.is_array()) return false;
+  for (const auto &d : j)
+    if (d.is_string() && d.get<std::string>() == "tigomonitor") return true;
+  return false;
 }
 
 struct Reply {
@@ -61,7 +77,7 @@ inline Reply parse_reply(const std::string &body) {
   if (!j.is_object() || !j.contains("service_response") || !j["service_response"].is_object()) return r;
   const auto &s = j["service_response"];
   r.ok = true;
-  r.api = s.value("api", 0);
+  r.api = static_cast<int>(int_or_zero(s, "api"));
   r.mac = str_or_empty(s, "mac");
   r.source = str_or_empty(s, "source");
   r.device_info = str_or_empty(s, "device_info");
@@ -83,8 +99,8 @@ inline bool parse_scan(const std::string &body, int &api, int &scanners, std::ve
   auto j = nlohmann::json::parse(body, nullptr, false);
   if (!j.is_object() || !j.contains("service_response") || !j["service_response"].is_object()) return false;
   const auto &s = j["service_response"];
-  api = s.value("api", 0);
-  scanners = s.value("scanners", 0);
+  api = static_cast<int>(int_or_zero(s, "api"));
+  scanners = static_cast<int>(int_or_zero(s, "scanners"));
   out.clear();
   if (s.contains("devices") && s["devices"].is_array())
     for (const auto &d : s["devices"]) {
@@ -93,8 +109,8 @@ inline bool parse_scan(const std::string &body, int &api, int &scanners, std::ve
       seen.mac = str_or_empty(d, "mac");
       seen.name = str_or_empty(d, "name");
       seen.source = str_or_empty(d, "source");
-      seen.rssi = d.value("rssi", 0);
-      seen.age_s = d.value("age_s", int64_t{0});
+      seen.rssi = static_cast<int>(int_or_zero(d, "rssi"));
+      seen.age_s = int_or_zero(d, "age_s");
       if (!seen.mac.empty()) out.push_back(seen);
     }
   return true;

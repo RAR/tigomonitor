@@ -355,13 +355,25 @@ void CcaBle::run_() {
 
   while (!stop_) {
     Job job;
+    bool idle = false;
     {
       std::unique_lock<std::mutex> lock(mu_);
-      cv_.wait(lock, [this] { return stop_ || !jobs_.empty(); });
+      auto ready = [this] { return stop_ || !jobs_.empty(); };
+      // With Home Assistant, look again now and then with nobody on the
+      // page: the route stays current, and an integration installed since
+      // gets its setup offered.
+      if (ha_origin_.empty()) cv_.wait(lock, ready);
+      else idle = !cv_.wait_for(lock, std::chrono::seconds(ha_cache_s_), ready);
       if (stop_) break;
-      job = jobs_.front();
-      jobs_.pop_front();
-      v_.busy = true;
+      if (!idle) {
+        job = jobs_.front();
+        jobs_.pop_front();
+        v_.busy = true;
+      }
+    }
+    if (idle) {
+      ha_probe_();
+      continue;
     }
     do_job_(job);
     std::lock_guard<std::mutex> lock(mu_);
@@ -490,12 +502,17 @@ void CcaBle::use_home_assistant(std::string api_base, std::string token) {
 
 bool CcaBle::ha_call_(bool post, const std::string &path, const std::string &body, int timeout_s, int &status,
                       std::string &out) {
+  return ha_request_(post, ha_prefix_ + path, body, timeout_s, status, out);
+}
+
+bool CcaBle::ha_request_(bool post, const std::string &path, const std::string &body, int timeout_s, int &status,
+                         std::string &out) {
   httplib::Client cli(ha_origin_);
   cli.set_connection_timeout(5, 0);
   cli.set_read_timeout(timeout_s, 0);
   cli.set_write_timeout(10, 0);
   httplib::Headers headers = {{"Authorization", "Bearer " + ha_token_}};
-  auto res = post ? cli.Post(ha_prefix_ + path, headers, body, "application/json") : cli.Get(ha_prefix_ + path, headers);
+  auto res = post ? cli.Post(path, headers, body, "application/json") : cli.Get(path, headers);
   if (!res) return status = 0, false;
   status = res->status;
   out = res->body;
@@ -518,18 +535,42 @@ void CcaBle::ha_probe_() {
   if (!ha_call_(false, "/services", "", 10, status, body) || status != 200) return;
   ha_checked_ = now;
   bool present = cca_ha::has_request_service(body);
-  std::lock_guard<std::mutex> lock(mu_);
-  if (!present) {
-    if (v_.ha_integration != "missing") LOGI("cca: no TigoMonitor integration in Home Assistant; using this machine's Bluetooth");
-    v_.ha_integration = "missing";
-    v_.route = "bluetooth";
+  {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (!present) {
+      if (v_.ha_integration != "missing")
+        LOGI("cca: no TigoMonitor integration in Home Assistant; using this machine's Bluetooth");
+      v_.ha_integration = "missing";
+      v_.route = "bluetooth";
+    } else {
+      if (v_.ha_integration == "unknown" || v_.ha_integration == "missing") {
+        LOGI("cca: using Home Assistant's TigoMonitor integration");
+        v_.ha_integration = "ready";  // "outdated" stays until a reply of our version
+      }
+      v_.route = "home_assistant";
+    }
+  }
+  if (!present) ha_offer_();  // installed but not set up yet: offer its setup
+}
+
+// Offer the integration's setup through the Supervisor, so Home Assistant
+// shows TigoMonitor as discovered: once a run, and only when it's installed.
+// Offered without it, Home Assistant logs "Cannot find integration" each
+// time the Supervisor passes the offer on.
+void CcaBle::ha_offer_() {
+  if (ha_offered_) return;
+  int status = 0;
+  std::string body;
+  if (!ha_call_(false, "/config/config_entries/flow_handlers?type=service", "", 10, status, body) || status != 200 ||
+      !cca_ha::has_flow_handler(body))
+    return;
+  if (!ha_request_(true, "/discovery", R"({"service":"tigomonitor","config":{}})", 10, status, body) ||
+      status / 100 != 2) {
+    LOGW("cca: couldn't offer the TigoMonitor integration's setup (HTTP %d); add it under Devices & services", status);
     return;
   }
-  if (v_.ha_integration == "unknown" || v_.ha_integration == "missing") {
-    LOGI("cca: using Home Assistant's TigoMonitor integration");
-    v_.ha_integration = "ready";  // "outdated" stays until a reply of our version
-  }
-  v_.route = "home_assistant";
+  ha_offered_ = true;
+  LOGI("cca: offered the TigoMonitor integration's setup in Home Assistant");
 }
 
 void CcaBle::ha_do_job_(const Job &job) {

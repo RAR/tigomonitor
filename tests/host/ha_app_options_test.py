@@ -148,13 +148,11 @@ expect("the log says settings.json decides there too", said, "Configuration: dan
 NEW_HELP_HA = NEW_HELP + "  --ha-bluetooth\n"
 args, _, _ = run({}, NEW_HELP_HA, token="t")
 expect("the Home Assistant route with a token", flag(args, "--ha-bluetooth"), True)
-posted = [c for c in curl_calls if c and c[-1] == "http://supervisor/discovery"]
-expect("the integration's setup offered", len(posted), 1)
-expect("as tigomonitor", any('"service":"tigomonitor"' in a for a in (posted[0] if posted else [])), True)
-expect("with the token", "Authorization: Bearer t" in (posted[0] if posted else []), True)
+# The setup is offered by the daemon, and only once the integration is
+# installed: offered without it, Home Assistant logs an error each time.
+expect("run.sh doesn't offer the setup itself", [c for c in curl_calls if c and c[-1] == "http://supervisor/discovery"], [])
 args, _, _ = run({}, NEW_HELP_HA)
 expect("no token, no Home Assistant route", flag(args, "--ha-bluetooth"), None)
-expect("and no offer", [c for c in curl_calls if c and c[-1] == "http://supervisor/discovery"], [])
 args, _, _ = run({}, NEW_HELP, token="t")
 expect("an older daemon isn't given it", flag(args, "--ha-bluetooth"), None)
 

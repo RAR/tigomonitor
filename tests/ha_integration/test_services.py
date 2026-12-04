@@ -49,6 +49,33 @@ async def test_off_list_command_refused_before_connecting(hass, setup_entry, dis
     fake_link.connect.assert_not_awaited()
 
 
+# The params go to the CCA after the cmd and before a valid sid, so they are
+# held to what the daemon builds: Wi-Fi join's nid and pwd, encoded, and
+# nothing for any other command. Otherwise another command could ride in
+# them past the allowlist.
+@pytest.mark.parametrize("cmd, params", [
+    ("NETWORK_INFO", "cmd=FACTORY_RESET"),
+    ("NETWORK_INFO", "x=1"),
+    ("NETWORK_WIFI_CONNECT", "nid=Net pwd=x cmd=FACTORY_RESET"),
+    ("NETWORK_WIFI_CONNECT", "nid=Net pwd=x sid=0"),
+    ("NETWORK_WIFI_CONNECT", "nid=My Net pwd=x"),
+    ("NETWORK_WIFI_CONNECT", "nid= pwd=x"),
+    ("NETWORK_WIFI_CONNECT", "pwd=x nid=Net"),
+    ("NETWORK_WIFI_CONNECT", "nid=Net%2 pwd=x"),
+    ("NETWORK_WIFI_CONNECT", "nid=Net pwd=x\n"),
+])
+async def test_params_beyond_what_the_page_sends_refused_before_connecting(
+        hass, setup_entry, discovered, fake_link, cmd, params):
+    with pytest.raises(ServiceValidationError):
+        await call_request(hass, {"commands": [{"cmd": cmd, "params": params}]})
+    fake_link.connect.assert_not_awaited()
+
+
+async def test_wifi_join_with_an_open_network(hass, setup_entry, discovered, fake_link):
+    r = await call_request(hass, {"commands": [{"cmd": "NETWORK_WIFI_CONNECT", "params": "nid=Open%7ENet pwd="}]})
+    assert json.loads(r["replies"]["NETWORK_WIFI_CONNECT"]) == {"code": 0, "nid": "Open~Net", "pwd_len": 0}
+
+
 async def test_admins_only(hass, setup_entry, discovered, hass_read_only_user):
     for service, data in (("cca_scan", {}), ("cca_request", {"commands": [{"cmd": "DEVICE_INFO"}]})):
         with pytest.raises(Unauthorized):
@@ -91,3 +118,13 @@ async def test_unload_removes_services(hass, setup_entry):
     await hass.config_entries.async_unload(setup_entry.entry_id)
     assert not hass.services.has_service(DOMAIN, "cca_request")
     assert not hass.services.has_service(DOMAIN, "cca_scan")
+
+
+def test_any_ssid_and_password_the_page_sends_passes():
+    # The daemon encodes them as protocol.uri_encode does (the host tests hold
+    # it to the C++ one), so every byte, and an empty password, must pass.
+    from custom_components.tigomonitor.protocol import uri_encode
+    from custom_components.tigomonitor.services import params_allowed
+    every_byte = bytes(range(256)).decode("latin-1")
+    for nid, pwd in [(every_byte, every_byte), ("Café ☀", ""), (" ", "%")]:
+        assert params_allowed("NETWORK_WIFI_CONNECT", f"nid={uri_encode(nid)} pwd={uri_encode(pwd)}")

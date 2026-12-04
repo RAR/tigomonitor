@@ -218,7 +218,10 @@ next to the app's `repository.yaml`.
     `cca_scan` is used.
   - `commands`: a list of `{cmd, params}`. Every `cmd` must be on the
     allowlist; `params` comes already encoded, as the daemon builds it
-    today.
+    today, and is held to exactly that: `nid=… pwd=…` (encoded, `nid`
+    not empty) for `NETWORK_WIFI_CONNECT`, nothing for the rest. The params
+    reach the CCA ahead of a valid `sid`, so anything looser would let
+    another command ride in them.
 
   It returns:
   ```json

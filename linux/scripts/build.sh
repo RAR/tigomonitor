@@ -74,3 +74,12 @@ if ! build/linux/heard_taps_test >build/linux/heard_taps_test.log 2>&1; then
   exit 1
 fi
 tail -1 build/linux/heard_taps_test.log
+
+# The daemon's side of the TigoMonitor integration's services (cca_ha.h).
+g++ -std=c++17 -Wall -Wextra -I linux/src tests/host/cca_ha_test.cpp -o build/linux/cca_ha_test
+if ! build/linux/cca_ha_test >build/linux/cca_ha_test.log 2>&1; then
+  cat build/linux/cca_ha_test.log
+  echo "cca_ha_test failed" >&2
+  exit 1
+fi
+tail -1 build/linux/cca_ha_test.log

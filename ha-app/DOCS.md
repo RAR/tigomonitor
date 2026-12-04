@@ -53,6 +53,24 @@ At each start the **Log** tab says what the switches gave, as
 only listens to the bus, that line is where to see the first switch took:
 the page shows Dangerous options only while it runs the bus.
 
+## The CCA page over Bluetooth
+
+The CCA page reaches the CCA over Bluetooth in one of two ways, and says
+which:
+
+- **Through Home Assistant's Bluetooth**, with the TigoMonitor integration:
+  whichever adapter or ESPHome Bluetooth proxy hears the CCA best, so the CCA
+  can be anywhere a proxy reaches. **This won't work until the integration
+  is installed.** [Install it from HACS](https://my.home-assistant.io/redirect/hacs_repository/?owner=RAR&repository=tigomonitor&category=integration), restart Home Assistant, then
+  add TigoMonitor from its card under **Settings → Devices & services**, or
+  with **Add integration** if no card appears.
+- **This machine's own Bluetooth**, without the integration. The CCA has to
+  be in range of the Home Assistant machine.
+
+Neither has been tried against a CCA yet. With CCA firmware older than
+4.0.4, the Info page can read the CCA's HTTP API instead: enter its address
+under **Settings → General → CCA IP address**.
+
 ## More
 
 The full guide, including running the bus in the CCA's place:

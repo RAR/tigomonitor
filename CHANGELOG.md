@@ -29,6 +29,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or a MAC, press the button, and the event reports `listed`, then `joined`
   or `not_joined`, or why it was refused. The relay standby example has
   them commented out. (ESP32, #216)
+- **In the Home Assistant app, the CCA page can reach the CCA through Home
+  Assistant's Bluetooth, ESPHome proxies included,** so the CCA no longer has
+  to be in range of the Home Assistant machine. This needs the TigoMonitor
+  integration, and won't work until it's installed from HACS
+  ([install it](https://my.home-assistant.io/redirect/hacs_repository/?owner=RAR&repository=tigomonitor&category=integration)). The app offers the integration's setup, and its CCA
+  page says which way it's going and links to the integration while it's
+  missing. Not yet tried against a CCA.
+  ([#211](https://github.com/RAR/tigomonitor/pull/211))
 
 ### Fixed
 

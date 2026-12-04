@@ -1,9 +1,11 @@
 #include "cca_ble.h"
 
+#include "cca_ha.h"
 #include "fsutil.h"
 #include "log.h"
 #include "tigo_cca_ble_protocol.h"
 
+#include <httplib.h>
 #include <nlohmann/json.hpp>
 #include <openssl/evp.h>
 #include <systemd/sd-bus.h>
@@ -319,9 +321,32 @@ bool CcaBle::open_bus_() {
 }
 
 void CcaBle::run_() {
-  std::string err;
-  bool ok = open_bus_() && ensure_adapter_(err);
-  {
+  bool bluez = true;
+  if (!ha_origin_.empty()) {
+    // Home Assistant first: with the integration there, BlueZ stays shut.
+    ha_probe_();
+    std::string state;
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      state = v_.ha_integration;
+    }
+    if (state == "unknown") {
+      std::lock_guard<std::mutex> lock(mu_);
+      v_.adapter = false;
+      v_.error = "Home Assistant isn't answering";
+      LOGI("cca: Home Assistant isn't answering; the CCA page waits for it");
+      bluez = false;
+    } else if (state != "missing") {
+      std::string err;
+      bool ok = ha_scan_(err);
+      std::lock_guard<std::mutex> lock(mu_);
+      v_.error = ok ? "" : err;
+      bluez = false;
+    }
+  }
+  if (bluez) {
+    std::string err;
+    bool ok = open_bus_() && ensure_adapter_(err);
     std::lock_guard<std::mutex> lock(mu_);
     v_.adapter = ok;
     if (!err.empty()) v_.error = err;
@@ -330,13 +355,28 @@ void CcaBle::run_() {
 
   while (!stop_) {
     Job job;
+    bool idle = false;
     {
       std::unique_lock<std::mutex> lock(mu_);
-      cv_.wait(lock, [this] { return stop_ || !jobs_.empty(); });
+      auto ready = [this] { return stop_ || !jobs_.empty(); };
+      // With Home Assistant, look again now and then with nobody on the
+      // page: the route stays current, and an integration installed since
+      // gets its setup offered.
+      if (ha_origin_.empty()) cv_.wait(lock, ready);
+      else idle = !cv_.wait_for(lock, std::chrono::seconds(ha_cache_s_), ready);
       if (stop_) break;
-      job = jobs_.front();
-      jobs_.pop_front();
-      v_.busy = true;
+      if (!idle) {
+        job = jobs_.front();
+        jobs_.pop_front();
+        v_.busy = true;
+      }
+    }
+    if (idle) {
+      // A changed route makes the page's adapter and error stale (Home
+      // Assistant answering at last, the integration set up or removed):
+      // look as a probe from the page would, so it's right on next load.
+      if (ha_probe_()) do_job_({Job::PROBE, "", ""});
+      continue;
     }
     do_job_(job);
     std::lock_guard<std::mutex> lock(mu_);
@@ -387,6 +427,22 @@ void CcaBle::store_(const std::string &cmd, const std::string &reply) {
 }
 
 void CcaBle::do_job_(const Job &job) {
+  if (!ha_origin_.empty()) {
+    ha_probe_();
+    std::string state;
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      state = v_.ha_integration;
+    }
+    if (state == "unknown") {
+      // Whether the integration is there isn't known, so not BlueZ either.
+      finish_(job, false, "Home Assistant isn't answering");
+      std::lock_guard<std::mutex> lock(mu_);
+      v_.adapter = false;
+      return;
+    }
+    if (state != "missing") return ha_do_job_(job);
+  }
   std::string err;
   bool ok = open_bus_() && ensure_adapter_(err);
   {
@@ -411,13 +467,228 @@ void CcaBle::do_job_(const Job &job) {
   if (job.kind == Job::REFRESH) cmds.push_back({"NETWORK_INFO", ""});
   else cmds.push_back({job.cmd, job.params});
   bool done = session_(cmds, err);
+  finish_(job, done, err);
+}
+
+void CcaBle::finish_(const Job &job, bool done, const std::string &err) {
   std::lock_guard<std::mutex> lock(mu_);
   v_.error = done ? "" : err;
-  if (!done) {
-    LOGW("cca: %s", err.c_str());
-    if (job.kind == Job::REFRESH) v_.info_failed_epoch = now_s();
-    else results_[job.cmd] = {json({{"msg", err}}).dump(-1, ' ', false, json::error_handler_t::replace), now_s()};
+  if (done || job.kind == Job::PROBE) return;  // a probe fails quietly: the page asks again
+  LOGW("cca: %s", err.c_str());
+  if (job.kind == Job::REFRESH) v_.info_failed_epoch = now_s();
+  else if (job.kind == Job::COMMAND)
+    results_[job.cmd] = {json({{"msg", err}}).dump(-1, ' ', false, json::error_handler_t::replace), now_s()};
+}
+
+// ---------------------------------------------------------------------------
+// Through Home Assistant's Bluetooth: the TigoMonitor integration's services
+// (custom_components/tigomonitor), reached through the Supervisor's Core API.
+// ---------------------------------------------------------------------------
+
+static const char *const HA_OUTDATED =
+    "the TigoMonitor integration in Home Assistant is a different version from this app; update it in HACS";
+
+void CcaBle::use_home_assistant(std::string api_base, std::string token) {
+  // The client takes scheme://host[:port]; the rest is a path prefix.
+  auto scheme = api_base.find("://");
+  auto slash = api_base.find('/', scheme == std::string::npos ? 0 : scheme + 3);
+  ha_origin_ = slash == std::string::npos ? api_base : api_base.substr(0, slash);
+  ha_prefix_ = slash == std::string::npos ? "" : api_base.substr(slash);
+  while (!ha_prefix_.empty() && ha_prefix_.back() == '/') ha_prefix_.pop_back();
+  ha_token_ = std::move(token);
+  if (const char *s = std::getenv("TIGOD_HA_CACHE_S"))  // tests: don't wait a minute
+    if (std::atoi(s) > 0) ha_cache_s_ = std::atoi(s);
+  std::lock_guard<std::mutex> lock(mu_);
+  v_.ha_integration = "unknown";
+  LOGI("cca: the CCA page goes through Home Assistant's Bluetooth while it has the TigoMonitor integration");
+}
+
+bool CcaBle::ha_call_(bool post, const std::string &path, const std::string &body, int timeout_s, int &status,
+                      std::string &out) {
+  return ha_request_(post, ha_prefix_ + path, body, timeout_s, status, out);
+}
+
+bool CcaBle::ha_request_(bool post, const std::string &path, const std::string &body, int timeout_s, int &status,
+                         std::string &out) {
+  httplib::Client cli(ha_origin_);
+  cli.set_connection_timeout(5, 0);
+  cli.set_read_timeout(timeout_s, 0);
+  cli.set_write_timeout(10, 0);
+  httplib::Headers headers = {{"Authorization", "Bearer " + ha_token_}};
+  auto res = post ? cli.Post(path, headers, body, "application/json") : cli.Get(path, headers);
+  if (!res) return status = 0, false;
+  status = res->status;
+  out = res->body;
+  return true;
+}
+
+// Is the integration there? At most every ha_cache_s_, except while Home
+// Assistant hasn't answered at all. No answer keeps what we knew: a restart
+// mustn't make the page say to install what's installed.
+bool CcaBle::ha_probe_() {
+  std::string state;
+  {
+    std::lock_guard<std::mutex> lock(mu_);
+    state = v_.ha_integration;
   }
+  int64_t now = now_s();
+  if (state != "unknown" && ha_checked_ && now - ha_checked_ < ha_cache_s_) return false;
+  int status = 0;
+  std::string body;
+  if (!ha_call_(false, "/services", "", 10, status, body) || status != 200) return false;
+  ha_checked_ = now;
+  bool present = cca_ha::has_request_service(body);
+  bool changed;
+  {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (!present) {
+      if (v_.ha_integration != "missing")
+        LOGI("cca: no TigoMonitor integration in Home Assistant; using this machine's Bluetooth");
+      v_.ha_integration = "missing";
+      v_.route = "bluetooth";
+    } else {
+      if (v_.ha_integration == "unknown" || v_.ha_integration == "missing") {
+        LOGI("cca: using Home Assistant's TigoMonitor integration");
+        v_.ha_integration = "ready";  // "outdated" stays until a reply of our version
+      }
+      v_.route = "home_assistant";
+    }
+    changed = v_.ha_integration != state;
+  }
+  if (!present) ha_offer_();  // installed but not set up yet: offer its setup
+  return changed;
+}
+
+// Offer the integration's setup through the Supervisor, so Home Assistant
+// shows TigoMonitor as discovered: once a run, and only when it's installed.
+// Offered without it, Home Assistant logs "Cannot find integration" each
+// time the Supervisor passes the offer on.
+void CcaBle::ha_offer_() {
+  if (ha_offered_) return;
+  int status = 0;
+  std::string body;
+  // The whole list: Home Assistant's type filter knows only "helper" and
+  // "integration", and answers any other type (such as "service") with a 500.
+  if (!ha_call_(false, "/config/config_entries/flow_handlers", "", 10, status, body)) return;
+  if (status != 200) {
+    if (!ha_offer_failed_)
+      LOGW("cca: couldn't ask Home Assistant which integrations it has (HTTP %d); add TigoMonitor under Devices & "
+           "services",
+           status);
+    ha_offer_failed_ = true;
+    return;
+  }
+  if (!cca_ha::has_flow_handler(body)) return;
+  if (!ha_request_(true, "/discovery", R"({"service":"tigomonitor","config":{}})", 10, status, body) ||
+      status / 100 != 2) {
+    LOGW("cca: couldn't offer the TigoMonitor integration's setup (HTTP %d); add it under Devices & services", status);
+    return;
+  }
+  ha_offered_ = true;
+  LOGI("cca: offered the TigoMonitor integration's setup in Home Assistant");
+}
+
+void CcaBle::ha_do_job_(const Job &job) {
+  std::string err;
+  bool done;
+  if (job.kind == Job::PROBE || job.kind == Job::SCAN) {
+    done = ha_scan_(err);
+  } else {
+    std::vector<std::pair<std::string, std::string>> cmds;
+    if (job.kind == Job::REFRESH) cmds.push_back({"NETWORK_INFO", ""});
+    else cmds.push_back({job.cmd, job.params});
+    done = ha_session_(cmds, err);
+  }
+  finish_(job, done, err);
+}
+
+bool CcaBle::ha_service_(const char *service, const std::string &body, int timeout_s, std::string &out,
+                         std::string &err) {
+  int status = 0;
+  if (!ha_call_(true, std::string("/services/tigomonitor/") + service + "?return_response", body, timeout_s, status,
+                out))
+    return err = "Home Assistant isn't answering", false;
+  if (status == 400) {
+    // With a message, Home Assistant refused this request. Without one, it
+    // has no such service: the integration was removed since we looked.
+    json j = json::parse(out, nullptr, false);
+    if (j.is_object() && j.contains("message") && j["message"].is_string())
+      return err = "Home Assistant refused the request: " + j["message"].get<std::string>(), false;
+    ha_checked_ = 0;  // look again on the next job
+    std::lock_guard<std::mutex> lock(mu_);
+    v_.adapter = false;
+    return err = "the TigoMonitor integration is no longer in Home Assistant", false;
+  }
+  if (status != 200) return err = "Home Assistant isn't answering (HTTP " + std::to_string(status) + ")", false;
+  return true;
+}
+
+bool CcaBle::ha_scan_(std::string &err) {
+  std::string out;
+  if (!ha_service_("cca_scan", "{}", 10, out, err)) return false;
+  int api = 0, scanners = 0;
+  std::vector<cca_ha::Seen> seen;
+  if (!cca_ha::parse_scan(out, api, scanners, seen)) return err = "Home Assistant's answer wasn't a scan", false;
+  std::lock_guard<std::mutex> lock(mu_);
+  if (api != cca_ha::API) {
+    v_.ha_integration = "outdated";
+    v_.adapter = false;
+    return err = HA_OUTDATED, false;
+  }
+  v_.ha_integration = "ready";
+  v_.adapter = scanners > 0;
+  int64_t now = now_s();
+  v_.hits.clear();  // Home Assistant's list is the whole picture
+  for (const auto &s : seen) {
+    ScanHit h;
+    h.mac = s.mac;
+    h.name = s.name;
+    h.rssi = s.rssi;
+    h.seen = now - s.age_s;
+    h.source = s.source;
+    v_.hits.push_back(h);
+  }
+  if (scanners == 0) return err = "Home Assistant has no Bluetooth adapter or proxy that can connect", false;
+  return true;
+}
+
+bool CcaBle::ha_session_(const std::vector<std::pair<std::string, std::string>> &cmds, std::string &err) {
+  std::string mac;
+  {
+    std::lock_guard<std::mutex> lock(mu_);
+    mac = v_.active_mac;
+  }
+  std::string out;
+  if (!ha_service_("cca_request", cca_ha::request_body(mac, cmds), 310, out, err)) return false;
+  auto r = cca_ha::parse_reply(out);
+  if (!r.ok) return err = "Home Assistant's answer wasn't a CCA reply", false;
+  if (r.api != cca_ha::API) {
+    std::lock_guard<std::mutex> lock(mu_);
+    v_.ha_integration = "outdated";
+    v_.adapter = false;
+    return err = HA_OUTDATED, false;
+  }
+  {
+    std::lock_guard<std::mutex> lock(mu_);
+    v_.ha_integration = "ready";
+    if (!r.source.empty()) v_.source = r.source;
+    if (!r.mac.empty() && r.mac != v_.active_mac) {
+      v_.active_mac = r.mac;  // as session_ keeps the nearest CCA
+      save_locked_();
+      LOGI("cca: using %s, through Home Assistant", r.mac.c_str());
+    }
+  }
+  if (!r.device_info.empty()) store_("DEVICE_INFO", r.device_info);
+  for (const auto &c : cmds) {
+    auto it = r.replies.find(c.first);
+    if (it == r.replies.end()) continue;
+    store_(c.first, it->second);
+    LOGI("cca: %s: %zu bytes, through Home Assistant", c.first.c_str(), it->second.size());
+  }
+  if (!r.error.empty()) return err = r.error, false;
+  std::lock_guard<std::mutex> lock(mu_);
+  v_.adapter = true;
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -451,7 +722,7 @@ bool CcaBle::scan_(int seconds, std::string &err) {
       for (auto &h : v_.hits)
         if (h.mac == mac) hit = &h;
       if (!hit) {
-        v_.hits.push_back({mac, p.count("Name") ? p.at("Name").s : "", 0, 0});
+        v_.hits.push_back({mac, p.count("Name") ? p.at("Name").s : "", 0, 0, ""});
         hit = &v_.hits.back();
         LOGI("cca: found a Tigo CCA at %s", mac.c_str());
       }

@@ -42,10 +42,17 @@ class CcaBle {
   // Looks for the adapter again: bluetoothd may have come up after us.
   void request_probe();
 
+  // The CCA page through Home Assistant's Bluetooth (the app's --ha-bluetooth):
+  // while Home Assistant has the TigoMonitor integration, every job goes
+  // through its services, and BlueZ is never opened. api_base is the Core
+  // API, such as http://supervisor/core/api. Call before start().
+  void use_home_assistant(std::string api_base, std::string token);
+
   struct ScanHit {
     std::string mac, name;
     int rssi = 0;
-    int64_t seen = 0;  // unix seconds
+    int64_t seen = 0;    // unix seconds
+    std::string source;  // the adapter or proxy that heard it (Home Assistant only)
   };
   struct View {
     bool adapter = false;  // false: this machine has no usable Bluetooth
@@ -56,6 +63,11 @@ class CcaBle {
     std::string discovery;
     int64_t discovery_epoch = 0;
     std::vector<ScanHit> hits;
+    std::string route = "bluetooth";  // or "home_assistant"
+    // "" without --ha-bluetooth; else "unknown" (Home Assistant hasn't
+    // answered yet), "ready", "missing" or "outdated".
+    std::string ha_integration;
+    std::string source;  // what last carried a session through Home Assistant
   };
   View view() const;
   // Cached reply to a network command and when it came.
@@ -80,6 +92,24 @@ class CcaBle {
   bool session_(const std::vector<std::pair<std::string, std::string>> &cmds, std::string &err);
   bool exchange_(const std::string &write_path, const std::string &text, std::string &reply, std::string &err);
   void store_(const std::string &cmd, const std::string &reply);
+  void finish_(const Job &job, bool done, const std::string &err);
+
+  // The Home Assistant route, worker thread only (configured before start()).
+  bool ha_probe_();  // true when the route changed
+  void ha_do_job_(const Job &job);
+  bool ha_call_(bool post, const std::string &path, const std::string &body, int timeout_s, int &status,
+                std::string &out);  // path under the Core API
+  bool ha_request_(bool post, const std::string &path, const std::string &body, int timeout_s, int &status,
+                   std::string &out);  // path under the Supervisor
+  void ha_offer_();
+  bool ha_service_(const char *service, const std::string &body, int timeout_s, std::string &out, std::string &err);
+  bool ha_scan_(std::string &err);
+  bool ha_session_(const std::vector<std::pair<std::string, std::string>> &cmds, std::string &err);
+  std::string ha_origin_, ha_prefix_, ha_token_;  // origin empty: not configured
+  int ha_cache_s_ = 60;
+  int64_t ha_checked_ = 0;  // when the services list last answered
+  bool ha_offered_ = false;  // the integration's setup, offered once a run
+  bool ha_offer_failed_ = false;  // said once a run, not every minute
   void save_locked_() const;
   void load_();
 

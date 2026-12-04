@@ -27,6 +27,11 @@ MQTT.
   which Home Assistant's backups include.
 - **No cloud account, no Tigo API.** It reads the bus between the Tigo TAP
   and the CCA.
+- **The CCA page over Bluetooth, through Home Assistant's adapters and
+  ESPHome proxies**, with the TigoMonitor integration. It won't work that way
+  until the integration is installed:
+  [install it from HACS](https://my.home-assistant.io/redirect/hacs_repository/?owner=RAR&repository=tigomonitor&category=integration). Without it, the Home Assistant machine's own
+  Bluetooth is used.
 - **Run the bus in the CCA's place** *(experimental, over a USB adapter)*:
   poll the TAP itself, or stand by to take over if the CCA stops. See
   [Run the bus in the CCA's place](https://tigomonitor.overwattlabs.com/guides/raspberry-pi/#run-the-bus-in-the-ccas-place).

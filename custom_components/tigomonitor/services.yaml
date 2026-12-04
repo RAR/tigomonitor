@@ -1,0 +1,12 @@
+cca_scan:
+cca_request:
+  fields:
+    mac:
+      example: "04:C0:5B:12:34:56"
+      selector:
+        text:
+    commands:
+      required: true
+      example: '[{"cmd": "NETWORK_INFO"}]'
+      selector:
+        object:

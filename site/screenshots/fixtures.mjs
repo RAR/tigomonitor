@@ -276,7 +276,7 @@ export const routes = {
   },
   '/api/cloud/status': { configured: false, email: '', expires: 0, system_id: 0 },
   '/api/cca': {
-    connected: true, source: 'ble',
+    connected: true, source: 'ble', route: 'bluetooth',
     device_info: JSON.stringify({
       unit_id: 'CCA-000000', serial: 'CCA-000000', firmware: '4.0.5-ct',
       hardware: 'CCA-3', uptime: '6d 4h', panels: 24, taps: 2,

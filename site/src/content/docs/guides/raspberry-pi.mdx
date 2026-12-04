@@ -762,6 +762,11 @@ and x86-64).
   when the app restarts.
 - **Backups:** the settings and the history are in the app's data folder,
   which Home Assistant's backups include.
+- **The CCA page over Bluetooth** uses the Home Assistant machine's own
+  Bluetooth, through the host's BlueZ, so the CCA has to be in range of that
+  machine. This hasn't been tried against a CCA yet. With CCA firmware
+  older than 4.0.4, the Info page can use the CCA's HTTP API instead:
+  enter its address under **Settings → General → CCA IP address**.
 
 ## If nothing shows up
 

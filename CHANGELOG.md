@@ -52,6 +52,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so the request sat unanswered and its leftovers went out with the one
   after it. A request now waits until the link before it has closed.
   (ESP32, #208)
+- **In the Home Assistant app, the CCA page couldn't use Bluetooth.**
+  Refresh, cloud sync and the Wi-Fi scan all failed with "cannot reach the
+  system bus": the monitor reaches the CCA through the host's BlueZ, over
+  the host's D-Bus, and the app wasn't given it. It now is. Nothing to do
+  but update the app. Not yet tried against a CCA. (Home Assistant app,
+  [#209](https://github.com/RAR/tigomonitor/discussions/209))
 
 ## [2.5.2] - 2026-11-29
 

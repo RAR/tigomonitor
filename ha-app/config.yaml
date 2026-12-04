@@ -16,6 +16,9 @@ panel_icon: mdi:solar-power-variant
 panel_title: TigoMonitor
 # For a USB RS485 adapter on this machine. A network bridge needs nothing.
 uart: true
+# The CCA page over Bluetooth: the monitor asks the host's BlueZ, over the
+# host's system D-Bus. The app runs as root, which both accept.
+host_dbus: true
 # The Configuration tab, named in translations/en.yaml. run.sh passes each to
 # the daemon as a flag when the app starts, so a change takes effect then.
 options:

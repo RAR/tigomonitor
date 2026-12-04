@@ -2461,6 +2461,10 @@
         <div class="topbar-meta" id="cca-meta">Tigo CCA configuration mirror</div>
       </div>
 
+      <!-- The Home Assistant app only: the TigoMonitor integration carries
+           the CCA page through Home Assistant's Bluetooth. -->
+      <div class="tools-card" id="cca-ha-note" hidden style="border-color:var(--accent);font-size:13px;line-height:1.5"></div>
+
       <div class="tools-card" id="cca-master-banner" style="display:none;border-color:var(--accent)">
         <div style="font-weight:600;margin-bottom:4px">TigoMonitor is running the bus</div>
         <div style="color:var(--text-dim);font-size:13px">The CCA is off the bus. Panel names, strings and
@@ -7814,7 +7818,27 @@
     }
   }
 
+  // The TigoMonitor integration in HACS, for the Home Assistant app's note.
+  const HACS_INTEGRATION_URL = 'https://my.home-assistant.io/redirect/hacs_repository/?owner=RAR&repository=tigomonitor&category=integration';
+  function ccaHacsLink(words) {
+    return `<a href="${HACS_INTEGRATION_URL}" target="_blank" rel="noopener">${words}</a>`;
+  }
+
+  // ha_integration comes only from the Home Assistant app: missing or
+  // outdated gets a note with the HACS link, ready or unknown none.
+  function ccaHaNote(state) {
+    const el = document.getElementById('cca-ha-note');
+    const note = state === 'missing'
+      ? `Bluetooth through Home Assistant (including ESPHome proxies) needs the TigoMonitor integration. Until it's installed, only this machine's own Bluetooth is used. ${ccaHacsLink('Install from HACS ↗')}`
+      : state === 'outdated'
+        ? `The TigoMonitor integration in Home Assistant doesn't match this app's version. Update it in HACS. ${ccaHacsLink('Open in HACS ↗')}`
+        : '';
+    el.hidden = !note;
+    if (note) el.innerHTML = note;
+  }
+
   function applyCcaData(data) {
+    ccaHaNote(data.ha_integration);
     document.getElementById('cca-ip').textContent = data.cca_ip || '—';
     document.getElementById('cca-last-sync').textContent =
       ccaFmtSyncAge(data.last_sync_seconds_ago);
@@ -7825,6 +7849,11 @@
       try { ccaRenderNetOverview(JSON.parse(data.network_info)); } catch (_) {}
     }
     const state = ccaRenderDeviceInfo(deviceInfo);
+    // A Bluetooth failure while the integration is missing: it may be the fix.
+    if (state === 'error' && data.ha_integration === 'missing') {
+      const line = document.querySelector('#cca-device-info > div');
+      if (line) line.insertAdjacentHTML('beforeend', ` · ${ccaHacsLink('Install the TigoMonitor integration ↗')}`);
+    }
     ccaSetStatusBadge(state);
     document.getElementById('cca-meta').textContent =
       state === 'unsynced' ? 'awaiting first CCA refresh over BLE'
@@ -7933,7 +7962,7 @@
         return `<div style="display:flex;align-items:center;gap:10px;padding:6px 8px;border:1px solid var(--border);border-radius:6px;margin-bottom:5px">
             ${ccaBleRssiBars(d.rssi)}
             <span style="font-family:ui-monospace,Menlo,monospace;font-size:13px">${cloudEsc(d.mac)}</span>
-            <span style="color:var(--text-dim);font-size:12px">${d.rssi} dBm${d.name ? ' · ' + cloudEsc(d.name) : ''}</span>
+            <span style="color:var(--text-dim);font-size:12px">${d.rssi} dBm${d.name ? ' · ' + cloudEsc(d.name) : ''}${d.source ? ' · via ' + cloudEsc(d.source) : ''}</span>
             <span style="flex:1"></span>
             ${isActive ? '<span class="badge ok">active</span>' : `<button class="btn" data-ble-use="${cloudEsc(d.mac)}">Use</button>`}
           </div>`;

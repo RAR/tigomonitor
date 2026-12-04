@@ -791,6 +791,21 @@ It adds no entities: the panels still come from MQTT. Only Home Assistant
 admins, the app among them, can use it, and only for what the CCA page asks
 the CCA. Its version follows the app's, so update the two together.
 
+**Joining the CCA to Wi-Fi through the integration stores the Wi-Fi password
+in Home Assistant.** The password goes to Home Assistant in a service call,
+and Home Assistant's recorder keeps service calls with their data. So the
+password sits readable in its database for 10 days (the default
+`purge_keep_days`), and in any backup that includes the database. To keep it
+out, join the CCA to Wi-Fi with the Tigo app, or stop the recorder keeping
+service calls, in `configuration.yaml`:
+
+```yaml
+recorder:
+  exclude:
+    event_types:
+      - call_service
+```
+
 ## If nothing shows up
 
 - **No panels on the dashboard:** check **Diagnostics → Frames processed**.

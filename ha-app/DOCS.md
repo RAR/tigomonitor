@@ -67,6 +67,21 @@ which:
 - **This machine's own Bluetooth**, without the integration. The CCA has to
   be in range of the Home Assistant machine.
 
+**Joining the CCA to Wi-Fi through the integration stores the Wi-Fi password
+in Home Assistant.** The password goes to Home Assistant in a service call,
+and Home Assistant's recorder keeps service calls with their data. So the
+password sits readable in its database for 10 days (the default
+`purge_keep_days`), and in any backup that includes the database. To keep it
+out, join the CCA to Wi-Fi with the Tigo app, or stop the recorder keeping
+service calls, in `configuration.yaml`:
+
+```yaml
+recorder:
+  exclude:
+    event_types:
+      - call_service
+```
+
 Neither has been tried against a CCA yet. With CCA firmware older than
 4.0.4, the Info page can read the CCA's HTTP API instead: enter its address
 under **Settings → General → CCA IP address**.

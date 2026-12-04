@@ -34,6 +34,9 @@ for arch in arches:
     expect(f"{arch} is built on the release", images.get(arch), f"ghcr.io/rar/tigomonitord:{version}-{docker_arch[arch]}")
 expect("ingress on the port the daemon is given", bool(re.search(r"^ingress_port:\s*8080\s*$", config, re.M)), True)
 expect("run.sh starts it on that port", "--port 8080" in (root / "ha-app/run.sh").read_text(), True)
+# The CCA page over Bluetooth reaches BlueZ through the host's system D-Bus;
+# without it, every Bluetooth request fails "cannot reach the system bus".
+expect("the host's D-Bus, for the CCA page over Bluetooth", bool(re.search(r"^host_dbus:\s*true\s*$", config, re.M)), True)
 
 # The Supervisor counts an app with any healthcheck in its image as started
 # only once Docker reports it healthy or unhealthy. HEALTHCHECK NONE still

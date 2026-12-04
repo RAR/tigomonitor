@@ -95,7 +95,7 @@ class CcaBle {
   void finish_(const Job &job, bool done, const std::string &err);
 
   // The Home Assistant route, worker thread only (configured before start()).
-  void ha_probe_();
+  bool ha_probe_();  // true when the route changed
   void ha_do_job_(const Job &job);
   bool ha_call_(bool post, const std::string &path, const std::string &body, int timeout_s, int &status,
                 std::string &out);  // path under the Core API
@@ -109,6 +109,7 @@ class CcaBle {
   int ha_cache_s_ = 60;
   int64_t ha_checked_ = 0;  // when the services list last answered
   bool ha_offered_ = false;  // the integration's setup, offered once a run
+  bool ha_offer_failed_ = false;  // said once a run, not every minute
   void save_locked_() const;
   void load_();
 

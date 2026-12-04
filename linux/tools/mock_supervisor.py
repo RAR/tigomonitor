@@ -5,8 +5,8 @@ in it, for linux/scripts/cca-ha-e2e.sh.
     python3 mock_supervisor.py PORT
 
 Serves what tigomonitord --ha-bluetooth asks for: GET /core/api/services,
-GET /core/api/config/config_entries/flow_handlers?type=service, POST
-/discovery (logged as "discovery"), and POST
+GET /core/api/config/config_entries/flow_handlers, POST /discovery (logged
+as "discovery"), and POST
 /core/api/services/tigomonitor/{cca_scan,cca_request}?return_response,
 wrapped as Home Assistant's REST API wraps a service's response. cca_request
 runs the integration's own session code (custom_components/tigomonitor/
@@ -98,7 +98,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, state['log'])
         if self.path == '/core/api/services' and self.core():
             return self.send(200, services())
-        if self.path == '/core/api/config/config_entries/flow_handlers?type=service' and self.core():
+        if self.path.startswith('/core/api/config/config_entries/flow_handlers') and self.core():
+            # As Home Assistant answers it: its type filter knows only the
+            # generated list's keys, "helper" and "integration"; any other
+            # (such as "service") is a KeyError, so a 500.
+            _, _, query = self.path.partition('?')
+            if query and query not in ('type=helper', 'type=integration'):
+                self.send_response(500)
+                self.send_header('Content-Type', 'text/plain')
+                self.end_headers()
+                self.wfile.write(b'500 Internal Server Error')
+                return None
             return self.send(200, flow_handlers())
         if not self.path.startswith('/core/api/'):
             self.send(404, {})

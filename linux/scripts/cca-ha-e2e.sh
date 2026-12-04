@@ -115,12 +115,22 @@ else:
     c = get('/api/cca')[1]
     expect('Home Assistant down at start: not "missing"', c.get('ha_integration'), 'unknown')
     expect('and says why', json.loads(c['device_info']).get('error'), "Home Assistant isn't answering")
+    # Once it answers, the page says so with nobody clicking anything.
+    mode('ready')
+    c = wait(lambda: (lambda c: c if c.get('ha_integration') == 'ready' else None)(get('/api/cca')[1])) or {}
+    up = wait(lambda: 'error' not in json.loads(get('/api/cca')[1]['device_info']), 5)
+    expect('Home Assistant up: the error goes on its own', (c.get('ha_integration'), bool(up)), ('ready', True))
     mode('outdated'); get('/api/cca/refresh')
     expect('outdated', bool(wait(lambda: get('/api/cca')[1]['ha_integration'] == 'outdated', 10)), True)
     get('/api/cca/refresh')
     st = wait(lambda: (lambda d: d if 'different version' in d.get('error', '') else None)(
         json.loads(get('/api/cca')[1]['device_info'])), 10)
     expect('the error says update it', bool(st), True)
+    # Updated in HACS: the page, polling as it does, finds the new version
+    # without a click.
+    mode('ready')
+    back = wait(lambda: get('/api/cca')[1]['ha_integration'] == 'ready', 10)
+    expect('updated: ready again on its own', bool(back), True)
 sys.exit(1 if fail else 0)
 PY
 }

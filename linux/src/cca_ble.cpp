@@ -372,7 +372,10 @@ void CcaBle::run_() {
       }
     }
     if (idle) {
-      ha_probe_();
+      // A changed route makes the page's adapter and error stale (Home
+      // Assistant answering at last, the integration set up or removed):
+      // look as a probe from the page would, so it's right on next load.
+      if (ha_probe_()) do_job_({Job::PROBE, "", ""});
       continue;
     }
     do_job_(job);
@@ -522,19 +525,20 @@ bool CcaBle::ha_request_(bool post, const std::string &path, const std::string &
 // Is the integration there? At most every ha_cache_s_, except while Home
 // Assistant hasn't answered at all. No answer keeps what we knew: a restart
 // mustn't make the page say to install what's installed.
-void CcaBle::ha_probe_() {
+bool CcaBle::ha_probe_() {
   std::string state;
   {
     std::lock_guard<std::mutex> lock(mu_);
     state = v_.ha_integration;
   }
   int64_t now = now_s();
-  if (state != "unknown" && ha_checked_ && now - ha_checked_ < ha_cache_s_) return;
+  if (state != "unknown" && ha_checked_ && now - ha_checked_ < ha_cache_s_) return false;
   int status = 0;
   std::string body;
-  if (!ha_call_(false, "/services", "", 10, status, body) || status != 200) return;
+  if (!ha_call_(false, "/services", "", 10, status, body) || status != 200) return false;
   ha_checked_ = now;
   bool present = cca_ha::has_request_service(body);
+  bool changed;
   {
     std::lock_guard<std::mutex> lock(mu_);
     if (!present) {
@@ -549,8 +553,10 @@ void CcaBle::ha_probe_() {
       }
       v_.route = "home_assistant";
     }
+    changed = v_.ha_integration != state;
   }
   if (!present) ha_offer_();  // installed but not set up yet: offer its setup
+  return changed;
 }
 
 // Offer the integration's setup through the Supervisor, so Home Assistant
@@ -561,9 +567,18 @@ void CcaBle::ha_offer_() {
   if (ha_offered_) return;
   int status = 0;
   std::string body;
-  if (!ha_call_(false, "/config/config_entries/flow_handlers?type=service", "", 10, status, body) || status != 200 ||
-      !cca_ha::has_flow_handler(body))
+  // The whole list: Home Assistant's type filter knows only "helper" and
+  // "integration", and answers any other type (such as "service") with a 500.
+  if (!ha_call_(false, "/config/config_entries/flow_handlers", "", 10, status, body)) return;
+  if (status != 200) {
+    if (!ha_offer_failed_)
+      LOGW("cca: couldn't ask Home Assistant which integrations it has (HTTP %d); add TigoMonitor under Devices & "
+           "services",
+           status);
+    ha_offer_failed_ = true;
     return;
+  }
+  if (!cca_ha::has_flow_handler(body)) return;
   if (!ha_request_(true, "/discovery", R"({"service":"tigomonitor","config":{}})", 10, status, body) ||
       status / 100 != 2) {
     LOGW("cca: couldn't offer the TigoMonitor integration's setup (HTTP %d); add it under Devices & services", status);

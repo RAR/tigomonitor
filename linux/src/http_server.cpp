@@ -765,6 +765,10 @@ void HttpServer::routes_() {
       return;
     }
     auto v = ctx_.cca.view();
+    // On the Home Assistant route, a page looking while there's no adapter
+    // asks again, as an action would: the integration updated in HACS, or a
+    // proxy back, shows on its next poll without a click.
+    if (!v.adapter && !v.ha_integration.empty()) ctx_.cca.request_probe();
     std::string info = v.device_info;
     // A refresh that failed after the last good one shows its reason, which
     // the page treats as the end of a refresh; otherwise the cached copy.

@@ -55,9 +55,14 @@ NEW_HELP = "  --trust-ingress ADDR\n  --dangerous-options on|off\n  --verbose\n"
 OLD_HELP = "  --trust-ingress ADDR\n  --verbose\n"
 
 
-def run(options, help_text=NEW_HELP):
+curl_calls = []  # the last run's curl calls, each a list of its arguments
+
+
+def run(options, help_text=NEW_HELP, token=None):
     """run.sh's arguments to the daemon, whether settings.json exists after,
-    and the line it logs about the Configuration tab (None without one)."""
+    and the line it logs about the Configuration tab (None without one).
+    With a token, the Supervisor's: curl is a stand-in that writes down each
+    call and answers only the discovery post."""
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         data = tmp / "data"
@@ -78,11 +83,25 @@ def run(options, help_text=NEW_HELP):
             sys.exit(1)
         (tmp / "run.sh").write_text(moved)
         env = {k: v for k, v in os.environ.items() if k != "SUPERVISOR_TOKEN"}
+        bindir = tmp / "bin"
+        bindir.mkdir()
+        (bindir / "curl").write_text(
+            "#!/bin/sh\n"
+            f'for a in "$@"; do printf "%s\\037" "$a"; done >> {tmp}/curl.log; echo >> {tmp}/curl.log\n'
+            'case "$*" in *supervisor/discovery*) exit 0 ;; esac\n'
+            "exit 22\n"
+        )
+        (bindir / "curl").chmod(0o755)
+        env["PATH"] = f"{bindir}:{env.get('PATH', '/usr/bin:/bin')}"
+        if token:
+            env["SUPERVISOR_TOKEN"] = token
         r = subprocess.run(["sh", str(tmp / "run.sh")], env=env, capture_output=True, text=True, timeout=30)
         if r.returncode != 0:
             print(f"  FAIL run.sh exited {r.returncode}: {r.stderr.strip()}")
             sys.exit(1)
         args = (tmp / "args").read_text().splitlines() if (tmp / "args").exists() else None
+        curl_log = (tmp / "curl.log").read_text().splitlines() if (tmp / "curl.log").exists() else []
+        curl_calls[:] = [line.split("\037")[:-1] for line in curl_log]
         said = [l for l in r.stdout.splitlines() if l.startswith("Configuration:")]
         return args, (data / "settings.json").exists(), said[0] if len(said) == 1 else said or None
 
@@ -122,6 +141,22 @@ args, settings, said = run({"dangerous_options": True, "debug_logging": True}, O
 expect("a daemon without the flag isn't given it", flag(args, "--dangerous-options"), None)
 expect("but still gets debug logging", flag(args, "--verbose"), True)
 expect("the log says settings.json decides there too", said, "Configuration: dangerous options as settings.json has them, debug logging on")
+
+# The CCA page through Home Assistant's Bluetooth: with the Supervisor's
+# token, a daemon that knows --ha-bluetooth gets it, and the app offers the
+# TigoMonitor integration's setup.
+NEW_HELP_HA = NEW_HELP + "  --ha-bluetooth\n"
+args, _, _ = run({}, NEW_HELP_HA, token="t")
+expect("the Home Assistant route with a token", flag(args, "--ha-bluetooth"), True)
+posted = [c for c in curl_calls if c and c[-1] == "http://supervisor/discovery"]
+expect("the integration's setup offered", len(posted), 1)
+expect("as tigomonitor", any('"service":"tigomonitor"' in a for a in (posted[0] if posted else [])), True)
+expect("with the token", "Authorization: Bearer t" in (posted[0] if posted else []), True)
+args, _, _ = run({}, NEW_HELP_HA)
+expect("no token, no Home Assistant route", flag(args, "--ha-bluetooth"), None)
+expect("and no offer", [c for c in curl_calls if c and c[-1] == "http://supervisor/discovery"], [])
+args, _, _ = run({}, NEW_HELP, token="t")
+expect("an older daemon isn't given it", flag(args, "--ha-bluetooth"), None)
 
 if fail:
     sys.exit(1)

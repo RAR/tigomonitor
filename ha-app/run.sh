@@ -58,4 +58,21 @@ fi
 # In the Log tab: the page shows Dangerous options only while TigoMonitor
 # runs the bus, so this is where a listening app shows the switch took.
 echo "Configuration: dangerous options $danger, debug logging $debug"
+# The CCA page through Home Assistant's Bluetooth, proxies included, once
+# the TigoMonitor integration is installed from HACS. The daemon reads the
+# token from SUPERVISOR_TOKEN, never from its command line. Each start
+# offers the integration's setup; Home Assistant shows it as discovered
+# once the integration is installed, and drops it once it's set up.
+if [ -n "${SUPERVISOR_TOKEN:-}" ]; then
+  if printf '%s' "$help" | grep -q -- --ha-bluetooth; then
+    set -- "$@" --ha-bluetooth
+  fi
+  if curl -fsS --max-time 10 -X POST -H "Authorization: Bearer $SUPERVISOR_TOKEN" \
+      -H 'Content-Type: application/json' -d '{"service":"tigomonitor","config":{}}' \
+      http://supervisor/discovery >/dev/null 2>&1; then
+    echo "Home Assistant: offered the TigoMonitor integration's setup"
+  else
+    echo "Home Assistant: couldn't offer the TigoMonitor integration's setup; add it under Devices & services"
+  fi
+fi
 exec /usr/bin/tigomonitord "$@"

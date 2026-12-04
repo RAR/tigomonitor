@@ -25,7 +25,9 @@ def expect(what, got, want):
 
 
 version = re.search(r'^version:\s*"?([^"\s]+)"?\s*$', config, re.M).group(1)
-arches = re.findall(r"^\s+-\s+(\w+)\s*$", config.split("arch:", 1)[1].split("\n\n", 1)[0] if "arch:" in config else "", re.M)
+# The list right under arch: only (discovery: is a list too).
+arch_block = re.search(r"^arch:\s*\n((?:[ \t]+-[ \t]*\S+[ \t]*\n)+)", config, re.M)
+arches = re.findall(r"-\s*(\w+)", arch_block.group(1)) if arch_block else []
 images = dict(re.findall(r"^\s+(\w+):\s*(\S+)\s*$", build.split("build_from:", 1)[1], re.M))
 docker_arch = {"aarch64": "arm64", "amd64": "amd64"}
 
@@ -44,6 +46,11 @@ manifest = json.loads((root / "custom_components/tigomonitor/manifest.json").rea
     if (root / "custom_components/tigomonitor/manifest.json").is_file() else {}
 expect("the integration's domain", manifest.get("domain"), "tigomonitor")
 expect("the integration is this release", manifest.get("version"), version)
+# The CCA page through Home Assistant's Bluetooth: the app calls the
+# integration's services through the Core API, and offers its setup.
+expect("the app may call Home Assistant", bool(re.search(r"^homeassistant_api:\s*true\s*$", config, re.M)), True)
+discovery = re.search(r"^discovery:\s*\n((?:\s+-\s*\S+\s*\n?)+)", config, re.M)
+expect("and offers the integration's setup", re.findall(r"-\s*(\S+)", discovery.group(1)) if discovery else [], ["tigomonitor"])
 
 # The Supervisor counts an app with any healthcheck in its image as started
 # only once Docker reports it healthy or unhealthy. HEALTHCHECK NONE still

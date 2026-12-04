@@ -46,6 +46,12 @@ manifest = json.loads((root / "custom_components/tigomonitor/manifest.json").rea
     if (root / "custom_components/tigomonitor/manifest.json").is_file() else {}
 expect("the integration's domain", manifest.get("domain"), "tigomonitor")
 expect("the integration is this release", manifest.get("version"), version)
+# HACS installs it only on a Home Assistant this new. Admin services with a
+# response (async_register_admin_service's supports_response) arrived in
+# 2025.6.0; on older ones its setup fails, and the page says to install it.
+hacs = json.loads((root / "hacs.json").read_text()) if (root / "hacs.json").is_file() else {}
+floor = tuple(int(p) for p in hacs.get("homeassistant", "0").split("."))
+expect("HACS asks for Home Assistant 2025.6 or newer", floor >= (2025, 6, 0), True)
 # The CCA page through Home Assistant's Bluetooth: the app calls the
 # integration's services through the Core API, and offers its setup.
 expect("the app may call Home Assistant", bool(re.search(r"^homeassistant_api:\s*true\s*$", config, re.M)), True)

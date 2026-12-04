@@ -762,11 +762,34 @@ and x86-64).
   when the app restarts.
 - **Backups:** the settings and the history are in the app's data folder,
   which Home Assistant's backups include.
-- **The CCA page over Bluetooth** uses the Home Assistant machine's own
-  Bluetooth, through the host's BlueZ, so the CCA has to be in range of that
-  machine. This hasn't been tried against a CCA yet. With CCA firmware
-  older than 4.0.4, the Info page can use the CCA's HTTP API instead:
-  enter its address under **Settings → General → CCA IP address**.
+- **The CCA page over Bluetooth** goes one of two ways, and says which. With
+  the [TigoMonitor integration](#the-tigomonitor-integration), through Home
+  Assistant's Bluetooth: whichever adapter or ESPHome Bluetooth proxy hears
+  the CCA best, so the CCA can be anywhere a proxy reaches. Without it, the
+  Home Assistant machine's own Bluetooth, so the CCA has to be in range of
+  that machine. Neither has been tried against a CCA yet. With CCA firmware
+  older than 4.0.4, the Info page can use the CCA's HTTP API instead: enter
+  its address under **Settings → General → CCA IP address**.
+
+### The TigoMonitor integration
+
+The app reaches the CCA through Home Assistant's Bluetooth, ESPHome proxies
+included, only with the TigoMonitor integration installed. It won't work that
+way until it is.
+
+[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=RAR&repository=tigomonitor&category=integration)
+
+1. Download **TigoMonitor** in HACS: the button opens it. Without the
+   button, open HACS, then **⋮ → Custom repositories**, and add
+   `https://github.com/RAR/tigomonitor` with the type **Integration**.
+2. Restart Home Assistant.
+3. Add TigoMonitor from its card under **Settings → Devices & services**: the
+   app announces itself, so it shows as discovered. If no card appears, use
+   **Add integration**.
+
+It adds no entities: the panels still come from MQTT. Only Home Assistant
+admins, the app among them, can use it, and only for what the CCA page asks
+the CCA. Its version follows the app's, so update the two together.
 
 ## If nothing shows up
 

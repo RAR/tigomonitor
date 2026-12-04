@@ -98,13 +98,17 @@ class CcaBle {
   void ha_probe_();
   void ha_do_job_(const Job &job);
   bool ha_call_(bool post, const std::string &path, const std::string &body, int timeout_s, int &status,
-                std::string &out);
+                std::string &out);  // path under the Core API
+  bool ha_request_(bool post, const std::string &path, const std::string &body, int timeout_s, int &status,
+                   std::string &out);  // path under the Supervisor
+  void ha_offer_();
   bool ha_service_(const char *service, const std::string &body, int timeout_s, std::string &out, std::string &err);
   bool ha_scan_(std::string &err);
   bool ha_session_(const std::vector<std::pair<std::string, std::string>> &cmds, std::string &err);
   std::string ha_origin_, ha_prefix_, ha_token_;  // origin empty: not configured
   int ha_cache_s_ = 60;
   int64_t ha_checked_ = 0;  // when the services list last answered
+  bool ha_offered_ = false;  // the integration's setup, offered once a run
   void save_locked_() const;
   void load_();
 

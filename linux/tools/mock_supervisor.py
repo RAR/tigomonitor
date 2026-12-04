@@ -5,7 +5,9 @@ in it, for linux/scripts/cca-ha-e2e.sh.
     python3 mock_supervisor.py PORT
 
 Serves what tigomonitord --ha-bluetooth asks for: GET /core/api/services,
-and POST /core/api/services/tigomonitor/{cca_scan,cca_request}?return_response,
+GET /core/api/config/config_entries/flow_handlers?type=service, POST
+/discovery (logged as "discovery"), and POST
+/core/api/services/tigomonitor/{cca_scan,cca_request}?return_response,
 wrapped as Home Assistant's REST API wraps a service's response. cca_request
 runs the integration's own session code (custom_components/tigomonitor/
 session.py) over a fake link to the mock CCA (fake_link.py), so the replies
@@ -17,6 +19,8 @@ Test controls: POST /test/mode {"mode": ...}, GET /test/log (requests seen).
   outdated  installed, but answers api 2
   gone      still listed, but its services answer 400, as when it was
             removed after the daemon last looked
+  installed installed from HACS but not set up: among the config flows
+            (flow_handlers), but no services yet
   missing   not installed: not listed, and 400
   down      Home Assistant restarting: every Core path answers 502
 Everything here is invented; nothing belongs to a real installation.
@@ -43,6 +47,10 @@ def services():
     if state['mode'] in ('ready', 'outdated', 'gone'):
         listed.append({'domain': 'tigomonitor', 'services': {'cca_scan': {}, 'cca_request': {}}})
     return listed
+
+
+def flow_handlers():
+    return ['tigomonitor'] if state['mode'] in ('installed', 'ready', 'outdated', 'gone') else ['example_service']
 
 
 def scan():
@@ -90,6 +98,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, state['log'])
         if self.path == '/core/api/services' and self.core():
             return self.send(200, services())
+        if self.path == '/core/api/config/config_entries/flow_handlers?type=service' and self.core():
+            return self.send(200, flow_handlers())
         if not self.path.startswith('/core/api/'):
             self.send(404, {})
 
@@ -97,6 +107,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == '/test/mode':
             state['mode'] = self.body()['mode']
             return self.send(200, {'mode': state['mode']})
+        if self.path == '/discovery':
+            if self.headers.get('Authorization') != 'Bearer test-token':
+                state['log'].append('401')
+                return self.send(401, {})
+            body = self.body()
+            state['log'].append('discovery' if body == {'service': 'tigomonitor', 'config': {}} else 'bad discovery')
+            return self.send(200, {'result': 'ok', 'data': {'uuid': '0' * 32}})
         path, _, query = self.path.partition('?')
         if not path.startswith('/core/api/') or not self.core():
             return None if path.startswith('/core/api/') else self.send(404, {})

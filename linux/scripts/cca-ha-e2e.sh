@@ -104,6 +104,13 @@ if part == 'A':
     expect('then missing', bool(wait(lambda: get('/api/cca')[1]['ha_integration'] == 'missing', 10)), True)
     expect('and the direct route', get('/api/cca')[1]['route'], 'bluetooth')
     expect('which says so', get('/api/cca')[1]['cca_ip'].endswith("this machine's Bluetooth"), True)
+    # The setup is offered only once Home Assistant has the integration
+    # installed (not yet set up), once, and with nobody on the page.
+    expect('not offered while not installed', mock_log().count('discovery'), 0)
+    mode('installed')
+    expect('offered once installed', bool(wait(lambda: mock_log().count('discovery') == 1, 8)), True)
+    time.sleep(3)
+    expect('and only once', mock_log().count('discovery'), 1)
 else:
     c = get('/api/cca')[1]
     expect('Home Assistant down at start: not "missing"', c.get('ha_integration'), 'unknown')

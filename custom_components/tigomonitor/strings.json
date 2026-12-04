@@ -1,0 +1,16 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "description": "Set up TigoMonitor, so the TigoMonitor app can reach the CCA through Home Assistant's Bluetooth, ESPHome proxies included?"
+      },
+      "hassio_confirm": {
+        "description": "Set up TigoMonitor, so the TigoMonitor app can reach the CCA through Home Assistant's Bluetooth?"
+      }
+    },
+    "abort": {
+      "already_configured": "TigoMonitor is already set up.",
+      "single_instance_allowed": "TigoMonitor is already set up."
+    }
+  }
+}

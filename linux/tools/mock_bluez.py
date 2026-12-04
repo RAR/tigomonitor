@@ -11,45 +11,22 @@ a 3-byte header and the body split into 20-byte pieces ending with '\\0'.
 Protected commands need sid = SHA-512 hex of (uts + 159260), as on a real CCA.
 Everything here is invented; nothing belongs to a real installation.
 """
-import hashlib
-import json
+import os
 import sys
-from urllib.parse import unquote
 
 import dbus
 import dbus.service
 from dbus.mainloop.glib import DBusGMainLoop
 from gi.repository import GLib
 
-UUID = 'd3dadcba-e4fa-4016-ba33-8bcc671999a7'
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from mock_cca import CCA_MAC, UUID, parse_request, pieces, replies  # noqa: E402  (the CCA's side, shared)
+
 ADAPTER = '/org/bluez/hci0'
-CCA_MAC = '04:C0:5B:12:34:56'
 OTHER_MAC = 'AA:BB:CC:00:11:22'
-UTS = 1700000123
-SID = hashlib.sha512(str(UTS + 159260).encode()).hexdigest()
 PROPS = 'org.freedesktop.DBus.Properties'
 
 log = []  # requests the CCA received, for the test to check
-
-
-def replies(cmd, params):
-    if cmd == 'DEVICE_INFO':
-        return {'uts': UTS, 'serial': '00000000TEST', 'sw_version': '4.0.5-test',
-                'status': [{'name': 'Cloud Connection', 'status': 0}, {'name': 'Discovery: 6/6', 'status': 0}]}
-    if params.get('sid') != SID:
-        return {'msg': 'Unauthorized request'}
-    if cmd == 'NETWORK_INFO':
-        # LATIN1_SSID goes out as raw Latin-1 below: SSIDs are bytes, not UTF-8.
-        return {'eth': {'state': 'up', 'ip': '192.0.2.10'}, 'wlan': {'state': 'down', 'ssid': 'LATIN1_SSID'}}
-    if cmd in ('START_DISCOVERY', 'DEVICE_DATA_EXPORT', 'NETWORK_WIFI_CLEAR'):
-        return {'code': 0}
-    if cmd == 'DISCOVERY_STATUS':
-        return {'running': False, 'found': 6, 'expected': 6}
-    if cmd == 'NETWORK_WIFI_SCAN':
-        return [{'ssid': 'ExampleNet', 'rssi': -55}]
-    if cmd == 'NETWORK_WIFI_CONNECT':
-        return {'code': 0, 'nid': params.get('nid'), 'pwd_len': len(params.get('pwd', ''))}
-    return {'msg': 'Unknown command'}
 
 
 class Obj(dbus.service.Object):
@@ -172,20 +149,14 @@ def main():
 
         @dbus.service.method('org.bluez.GattCharacteristic1', in_signature='aya{sv}')
         def WriteValue(self, value, opts):
-            raw = bytes(value)
             assert opts.get('type') == 'request', opts
-            assert raw[-1] == 0, raw
-            req, text = raw[0], raw[1:-1].decode()
-            fields = dict(f.split('=', 1) for f in text.split(' '))
-            cmd = fields.pop('cmd')
-            params = {k: unquote(v) for k, v in fields.items()}
+            req, cmd, params = parse_request(value)
             log.append(cmd)
-            body = json.dumps(replies(cmd, params)).encode().replace(b'LATIN1_SSID', b'Caf\xe9') + b'\0'
 
-            def send(pieces=[body[i:i + 20] for i in range(0, len(body), 20)]):
-                if pieces:
+            def send(chunks=pieces(req, replies(cmd, params))):
+                if chunks:
                     self.notify.PropertiesChanged('org.bluez.GattCharacteristic1', {
-                        'Value': dbus.Array(bytes([req, 0, 0]) + pieces.pop(0), signature='y')}, [])
+                        'Value': dbus.Array(chunks.pop(0), signature='y')}, [])
                     return True
                 return False
             # NETWORK_INFO answers a second late, as a slow CCA can: the daemon

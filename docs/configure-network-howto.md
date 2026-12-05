@@ -170,7 +170,7 @@ SETUP_KEY = 37 24 92 66
 
 Extracted from `components/tigo_monitor/tap_config.h` (`RadioBlock` and `ProvisionJob`).
 
-A factory-reset or freshly updated TAP has channel `0` and an all-zero key. Until it is given a valid channel (`11..26`), a PAN ID, a mesh slot map, and a 16-byte network key, optimizers cannot join it.
+A factory-reset or freshly updated TAP has channel `0` and an all-zero key, while a factory-shipped TAP can also arrive on channel `0x14` (`20`) with PAN `0x1234`. Until it is given a valid channel (`11..26`), a PAN ID, a mesh slot map, a 16-byte network key, and a non-zero report period (`0x22`), optimizers cannot join and report `0x31` power frames.
 
 ### 4.1 The GatewayCfg Radio Block (`36-byte` and `46-byte` Forms)
 Radio settings are read and written via tunnel sub-command **`0x0D`** (`SUB_GATEWAY_CFG`), answered by sub-command **`0x0E`** (`SUB_GATEWAY_CFG_REPLY`).
@@ -206,10 +206,10 @@ There are two block sizes in the field:
      | Up to **75** optimizers | `14-2-2-1/28/1` | `0E 02 02 01 00 00 00 00 1C 01` |
      | Up to **120** optimizers | `20-2-2-1/28/1` | `14 02 02 01 00 00 00 00 1C 01` |
      | Up to **300** optimizers | `24-4-2-1/28/1` | `18 04 02 01 00 00 00 00 1C 01` |
-   - If the TAP already has a valid known profile (`map[8] != 0` and `map[0]` in `{12, 14, 20, 24}`) that covers its current optimizer count, preserve `map[0..4]` and `map[8..9]`, and zero out `map[5..7]`.
+   - If the TAP already has a canonical CCA profile (`profile_for_map(map)`: bytes `0..4` and `8..9` match one of the four rows above) that covers its current optimizer count, preserve `map[0..4]` and `map[8..9]`, and zero out `map[5..7]`. Non-standard or corrupted maps (e.g. `14 03 02 01 00 00 00 00 1C 03`) are overwritten.
 4. **Network Key (`key_from`)**:
    - Draw 16 cryptographically random bytes, rejecting `0x00` and `0xFF` (`while b in (0x00, 0xFF): redraw()`).
-   - **Multi-TAP Site Note**: On a multi-TAP site, **all TAPs must share the exact same 16-byte network key** while having distinct channels and PAN IDs.
+   - **Multi-TAP Site Note**: On a multi-TAP site, **all TAPs must share the exact same 16-byte network key** while having distinct channels and PAN IDs, and each TAP must be told its peers' `(MAC, channel, PAN)` via tunnel `0xE1` (`SetKnownNetworks`).
 
 ### 4.3 Step-by-Step Provisioning State Machine (`ProvisionJob`)
 
@@ -253,6 +253,15 @@ Execute these steps sequentially against `DEST = 0x1201`:
      1. Send top-level `CMD_STORE` (`DEST = 0x1201`, `CMD = 0x0012`, `PAYLOAD = 37 24 92 66`, timeout `3000 ms`).
      2. Verify reply `CMD = 0x0013` (on G8 it typically carries 19 payload bytes).
      3. Send Tunnel `SUB_GATEWAY_CFG` (`0x0D`) with args `00 01` (`store_read`, timeout `2000 ms`) and verify that the stored copy now matches the written `channel`, `pan`, `map`, `slt`, `key`, `optimization`, and `slm` (`same_settings`).
+8. **Step 8 — Reset TAP (`CMD_RESET = 0x0010`)**:
+   - Send `DEST = 0x1201`, `CMD = 0x0010`, `PAYLOAD = 37 24 92 66` (timeout `2000 ms`) so the TAP restarts cleanly with the stored radio configuration.
+
+### 4.4 Setting the TAP Report Period (`PeriodJob`, Tunnel Sub `0x22` / `0x23`)
+`GatewayCfg` (`0x0D`) does **not** set how often optimizers transmit `0x31` power reports. A factory-fresh TAP has both `0x22` report-period registers (`00` and `01`) set to **`0`** (unset), which leaves optimizers silent on `0x31` telemetry (`!Mppt` shows `0/0`) even after they join!
+
+- **Read**: `CMD = 0x0B0F`, `PAYLOAD = 00 00 00 22 <seq> 00 <sel>` (`sel` = `0x00` or `0x01`) → Reply `0x0B10`, `sub = 0x23`, 1-byte `code`.
+- **Write**: `CMD = 0x0B0F`, `PAYLOAD = 00 00 00 22 <seq> 01 <sel> <code>` (write both `sel = 0x00` and `sel = 0x01` to the same `code`, then read both back to verify; a write's `0x23` reply often returns the *previous* code).
+- **Period codes (`1..11`)**: `1` = 1 s (`200` hyperslots), `2` = 2 s (`400`), `3` = 3 s (`600`, default), `4` = 4 s, `5` = 5 s, `6` = 6 s, `7` = 10 s, `8` = 12 s, `9` = 15 s, `10` = 20 s, `11` = 30 s. `0` = unset.
 
 ---
 
@@ -581,7 +590,7 @@ class TapBus:
             self.seq = 0x01
         return self.seq
 
-    def transact(self, dest: int, cmd: int, payload: bytes = b"", timeout_ms: int = 500):
+    def transact(self, dest: int, cmd: int, payload: bytes = b"", timeout_ms: int = 500, allow_nak: bool = False):
         wire = encode_frame(dest, cmd, payload)
         os.write(self.fd, wire)
         termios.tcdrain(self.fd)
@@ -613,6 +622,8 @@ class TapBus:
                 if r_dest != (dest | 0x8000):
                     continue
                 if r_cmd == 0x0006:
+                    if allow_nak:
+                        return None
                     raise RuntimeError(f"TAP refused command 0x{cmd:04X} with NAK (0x0006)")
                 if r_cmd == cmd + 1:
                     if cmd == CMD_TUNNEL:
@@ -686,8 +697,21 @@ def encode_radio_block(blk: dict) -> bytes:
     return bytes(out)
 
 
+def set_report_period(bus: TapBus, tap_id: int, code: int = 3):
+    if not (1 <= code <= 11):
+        raise ValueError("Report period code must be 1..11 (1s..30s)")
+    for sel in (0, 1):
+        cur = bus.tunnel(tap_id, 0x22, bytes([0x00, sel]), timeout_ms=2000)
+        if not cur or cur[0] != code:
+            bus.tunnel(tap_id, 0x22, bytes([0x01, sel, code]), timeout_ms=2000)
+    for sel in (0, 1):
+        chk = bus.tunnel(tap_id, 0x22, bytes([0x00, sel]), timeout_ms=2000)
+        if not chk or chk[0] != code:
+            raise RuntimeError(f"TAP report period[{sel}] is {chk[0] if chk else None}, expected {code}")
+
+
 def provision_tap(bus: TapBus, tap_id: int, tap_mac: bytes, version: str,
-                  channel: int, pan: int, profile: int, key_hex: str = None):
+                  channel: int, pan: int, profile: int, key_hex: str = None, period: int = 3):
     # 1. Verify MAC identity
     id_rep = bus.transact(tap_id, CMD_GET_MAC_NOW, timeout_ms=2000)
     if not id_rep or id_rep[:8] != tap_mac:
@@ -753,8 +777,12 @@ def provision_tap(bus: TapBus, tap_id: int, tap_mac: bytes, version: str,
             if stored_blk[k] != new_blk[k]:
                 raise RuntimeError(f"G8 stored copy mismatch on {k} after CMD_STORE")
 
+    bus.transact(tap_id, CMD_RESET, SETUP_KEY, timeout_ms=2000)
+    time.sleep(1.5)
+    set_report_period(bus, tap_id, period)
+
     print(f"Provisioned TAP 0x{tap_id:04X}: channel={new_blk['channel']}, "
-          f"PAN=0x{new_blk['pan']:04X}, map={new_blk['map'].hex()}, "
+          f"PAN=0x{new_blk['pan']:04X}, map={new_blk['map'].hex()}, period_code={period}, "
           f"saved_via={'CMD_STORE (G8)' if is_g8 else '0D 00 01 (H1)'}")
 
 
@@ -856,7 +884,7 @@ def add_optimizer(bus: TapBus, tap_id: int, opt_mac: bytes, want_id: int = 0, wa
             last_table_check = now
 
         # Poll telemetry to keep bus active
-        p_rep = bus.transact(tap_id, CMD_POLL, struct.pack(">BBHB", 0x00, 0x01, cursor, 0x04), timeout_ms=50)
+        p_rep = bus.transact(tap_id, CMD_POLL, struct.pack(">BBHB", 0x00, 0x01, cursor, 0x04), timeout_ms=50, allow_nak=True)
         if p_rep and len(p_rep) >= 5:
             status = (p_rep[0] << 8) | p_rep[1]
             idx = 2
@@ -892,6 +920,7 @@ def main():
     p_prov.add_argument("--pan", type=lambda x: int(x, 16), default=0, help="4-digit hex PAN ID (default: derived from MAC)")
     p_prov.add_argument("--profile", type=int, default=40, choices=[40, 75, 120, 300], help="Max optimizer capacity profile")
     p_prov.add_argument("--key", default=None, help="Optional 32-hex-digit network key (default: random)")
+    p_prov.add_argument("--period", type=int, default=3, help="Report period code 1..11 (default: 3 = 3s)")
 
     p_add = sub.add_parser("add-optimizer", help="Add an optimizer to the TAP table")
     p_add.add_argument("--label", required=True, help="Optimizer barcode label (e.g. 4-9A57A2L) or 16-hex MAC")
@@ -910,13 +939,16 @@ def main():
             print(f"Radio Config: channel={blk['channel']}, PAN=0x{blk['pan']:04X}, "
                   f"map={blk['map'].hex()}, SLT=0x{blk['slt']:02X}, SLm=0x{blk['slm']:02X}, "
                   f"form={46 if blk['wide'] else 36}B, key_all_zero={all(b == 0 for b in blk['key'])}")
+        p0 = bus.tunnel(args.tap_id, 0x22, b"\x00\x00", timeout_ms=2000)
+        p1 = bus.tunnel(args.tap_id, 0x22, b"\x00\x01", timeout_ms=2000)
+        print(f"Report Period: sel0={p0[0] if p0 else None}, sel1={p1[0] if p1 else None}")
         table = walk_table(bus, args.tap_id)
         print(f"Optimizer Table ({len(table)} entries):")
         for m, tuid in table:
             print(f"  0x{tuid & 0x7FFF:04X} | MAC={m.hex().upper()} | Label={label_of(m):10s} | "
                   f"{'JOINED' if (tuid & 0x8000) == 0 else 'PROVISIONAL (0x8000)'}")
     elif args.cmd == "provision":
-        provision_tap(bus, args.tap_id, mac, version, args.channel, args.pan, args.profile, args.key)
+        provision_tap(bus, args.tap_id, mac, version, args.channel, args.pan, args.profile, args.key, args.period)
     elif args.cmd == "add-optimizer":
         opt_mac = mac_of_label(args.label)
         add_optimizer(bus, args.tap_id, opt_mac, args.id, args.wait)

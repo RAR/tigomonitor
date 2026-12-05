@@ -73,6 +73,7 @@ CONF_CHANNEL = "channel"
 CONF_PAN = "pan"
 CONF_KEY = "key"
 CONF_PROFILE = "profile"
+CONF_REPORT_PERIOD = "report_period"
 CONF_PROBLEM = "problem"
 CONF_DISCOVERY_REMAINING = "discovery_remaining"
 CONF_TAKEOVERS = "takeovers"
@@ -130,6 +131,7 @@ INITIALIZE_TAP_SCHEMA = cv.Schema(
         cv.Optional(CONF_PAN): _pan_id,
         cv.Optional(CONF_KEY): _network_key,
         cv.Optional(CONF_PROFILE): cv.one_of(40, 75, 120, 300, int=True),
+        cv.Optional(CONF_REPORT_PERIOD): cv.int_range(min=1, max=11),
     }
 )
 
@@ -307,6 +309,7 @@ async def to_code(config):
                 init_cfg.get(CONF_PAN, 0),
                 init_cfg.get(CONF_PROFILE, 0),
                 init_cfg.get(CONF_KEY, []),
+                init_cfg.get(CONF_REPORT_PERIOD, 0),
             )
         )
     if CONF_STATUS in config:

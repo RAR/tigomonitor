@@ -271,6 +271,18 @@ inline bool map_for_profile(uint8_t first, std::array<uint8_t, 10> &out) {
   return true;
 }
 
+// Canonical profile capacity (40, 75, 120, 300) if bytes 0-4 and 8-9 match one
+// of the CCA's four standard maps; 0 otherwise (e.g. 20-3-2-1/28/3).
+inline int profile_for_map(const std::array<uint8_t, 10> &m) {
+  int cap = profile_capacity(m[0]);
+  if (!cap) return 0;
+  std::array<uint8_t, 10> want{};
+  map_for_profile(m[0], want);
+  for (int i : {0, 1, 2, 3, 4, 8, 9})
+    if (m[i] != want[i]) return 0;
+  return cap;
+}
+
 // The shape the gate allows: a whole block on a channel the TAP takes.
 inline bool is_radio_block_ok(const Bytes &block) {
   if ((block.size() != RADIO_BLOCK_SIZE && block.size() != RADIO_BLOCK_WIDE) || block[0] != 0) return false;
@@ -500,7 +512,7 @@ class ProvisionJob : public TableJob {
         // Sized the CCA's way: a TAP keeps its own known map while that still
         // covers its table; otherwise the smallest that does.
         if (block_.keep_tap_profile) {
-          int own = now.map[8] ? profile_capacity(now.map[0]) : 0;
+          int own = profile_for_map(now.map);
           if (own && own >= block_.burden) {
             for (int i : {0, 1, 2, 3, 4, 8, 9}) block_.map[i] = now.map[i];
           } else {
@@ -608,6 +620,7 @@ class ProvisionJob : public TableJob {
     return "";
   }
   const RadioBlock &block() const { return block_; }
+  bool reset() const { return reset_; }
   // What the TAP ran before, for the log: never shown with its key.
   bool had_before() const { return had_before_; }
   const RadioBlock &before() const { return before_block_; }

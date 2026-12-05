@@ -161,6 +161,11 @@ struct TapStatus {
   // (the one most of the read TAPs hold), different, unread, alone, or
   // factory (still on its factory settings, so no network and no key).
   std::string key = "unread";
+  std::string radio;        // last GatewayCfg summary (channel, PAN, map; key hidden)
+  std::string init_result;  // last initialize_tap outcome (bypassed, provisioned, skipped)
+  int period_0 = -1, period_1 = -1;  // last 0x22 00 00 / 00 01 report period codes (-1: unread)
+  std::string pv_session;   // last 0x0B00 PV session frame outcome
+  std::vector<std::pair<uint16_t, std::string>> query_answers;  // cached automatic query answers per node
   // Telling it the other TAPs' networks (0xE1): "" before any try, then
   // "accepted (2 other TAPs)", a refusal's words, or why it waits.
   std::string known_networks;
@@ -389,6 +394,7 @@ class MasterCore {
     uint16_t channel = 0;  // 0: auto (channel_for({}))
     uint16_t pan = 0;      // 0: auto (pan_for(tap_mac, {}))
     int profile = 0;       // 0: auto-size / keep valid TAP profile; or 40, 75, 120, 300
+    uint8_t report_period = 0;  // 0: auto-fix unset (0) to 3 (3 s); 1..11: enforce code
     std::array<uint8_t, 16> key{};
     bool has_key = false;  // false: draw random key (no 0x00 or 0xFF bytes)
   };
@@ -532,6 +538,8 @@ class MasterCore {
     esphome::tigo_monitor::master::JoinWatch join_watch;
     uint32_t sent_41_before = 0, sent_session_before = 0;  // from earlier Housekeepings
     uint32_t sent_broadcast_before = 0, sent_walk_pages_before = 0, walks_done_before = 0;
+    uint32_t last_live_pkt_ms = 0;
+    uint32_t last_probe_ms = 0;
     uint32_t targets_at_ms = 0;
     bool targets_empty = true;
     uint32_t timeouts_in_a_row = 0;
@@ -545,6 +553,8 @@ class MasterCore {
     bool config_read_sent = false;    // once a master lifetime, not at each takeover
     bool init_mac_asked = false;      // GET_MAC_NOW asked once for initialize_tap when startup is off
     bool init_checked = false;        // initialize_tap evaluated this start/recovery
+    int period_0 = -1, period_1 = -1; // last 0x22 00 00 / 00 01 report period codes (-1: unread)
+    bool period_checked = false;      // report_period evaluated this start/recovery
     // Its radio settings from its last GatewayCfg read, whoever asked: kept
     // here only, as they hold the network key.
     std::optional<esphome::tigo_monitor::master::RadioBlock> radio;
@@ -632,10 +642,12 @@ class MasterCore {
   static bool is_factory_radio_(const esphome::tigo_monitor::master::RadioBlock &b) {
     bool bad_channel = b.channel < esphome::tigo_monitor::master::CHANNEL_MIN ||
                        b.channel > esphome::tigo_monitor::master::CHANNEL_MAX;
+    bool factory_default = (b.channel == 20 && b.pan == 0x1234);
     bool zero_key = std::all_of(b.key.begin(), b.key.end(), [](uint8_t k) { return k == 0; });
-    return bad_channel || zero_key;
+    return bad_channel || factory_default || zero_key;
   }
   void maybe_initialize_tap_(Tap &t);
+  void maybe_initialize_period_(Tap &t);
   void sync_key_words_();
   void known_networks_due_() {
     for (auto &t : taps_) {

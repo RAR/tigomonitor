@@ -57,7 +57,10 @@ void TigoMasterComponent::setup() {
   auto log = [](int prio, const std::string &msg) {
     if (prio <= 3) ESP_LOGE(TAG, "%s", msg.c_str());
     else if (prio == 4) ESP_LOGW(TAG, "%s", msg.c_str());
-    else ESP_LOGI(TAG, "%s", msg.c_str());
+    else if (prio <= 6) ESP_LOGI(TAG, "%s", msg.c_str());
+    else if (prio == 7) ESP_LOGD(TAG, "%s", msg.c_str());
+    else if (prio == 8) ESP_LOGV(TAG, "%s", msg.c_str());
+    else ESP_LOGVV(TAG, "%s", msg.c_str());
   };
   core_ = std::make_unique<MasterCore>(
       port_.get(), log, [this](const char *d, size_t n) { on_bytes_(d, n); }, nullptr, gateway_id_,
@@ -325,7 +328,13 @@ void TigoMasterComponent::refresh_targets_() {
   uint32_t now = millis();
   for (const auto &d : monitor_->get_devices()) {
     if (d.last_update == 0 || now - d.last_update > 86400000UL) continue;
-    t.push_back(static_cast<uint16_t>(strtoul(d.addr.c_str(), nullptr, 16)));
+    uint16_t a = static_cast<uint16_t>(strtoul(d.addr.c_str(), nullptr, 16));
+    if (a > 0x0001 && std::find(t.begin(), t.end(), a) == t.end()) t.push_back(a);
+  }
+  for (const auto &n : monitor_->get_node_table()) {
+    if (n.provisional_state != 0 || n.addr.empty()) continue;
+    uint16_t a = static_cast<uint16_t>(strtoul(n.addr.c_str(), nullptr, 16));
+    if (a > 0x0001 && std::find(t.begin(), t.end(), a) == t.end()) t.push_back(a);
   }
   std::lock_guard<std::mutex> lock(targets_mu_);
   targets_ = std::move(t);
@@ -395,10 +404,47 @@ void TigoMasterComponent::dump_config() {
     char pan_buf[16];
     if (initialize_tap_.pan) snprintf(pan_buf, sizeof(pan_buf), "%04X", initialize_tap_.pan);
     else snprintf(pan_buf, sizeof(pan_buf), "auto");
-    ESP_LOGCONFIG(TAG, "  Initialize TAP: YES (channel: %s, PAN: %s, profile: %s, key: %s)",
+    ESP_LOGCONFIG(TAG, "  Initialize TAP: YES (channel: %s, PAN: %s, profile: %s, report_period: %s, key: %s)",
                   initialize_tap_.channel ? std::to_string(initialize_tap_.channel).c_str() : "auto", pan_buf,
                   initialize_tap_.profile ? std::to_string(initialize_tap_.profile).c_str() : "auto",
+                  initialize_tap_.report_period ? std::to_string(initialize_tap_.report_period).c_str() : "auto",
                   initialize_tap_.has_key ? "configured (hidden)" : "auto");
+  }
+  if (core_) {
+    MasterStatus st = core_->status();
+    if (st.fault != Fault::none || !st.detail.empty()) {
+      ESP_LOGCONFIG(TAG, "  Fault: %s (%s)", fault_name(st.fault), st.detail.c_str());
+    }
+    for (const auto &t : st.taps) {
+      ESP_LOGCONFIG(TAG, "  TAP %04X: mac=%s state=%s key=%s nodes=%u rem=%us polls=%u timeouts=%u resyncs=%u",
+                    t.id, t.mac.empty() ? "unknown" : t.mac.c_str(), t.state.c_str(), t.key.c_str(),
+                    static_cast<unsigned>(t.discovery.node_count), static_cast<unsigned>(t.discovery.remaining_s),
+                    static_cast<unsigned>(t.polls), static_cast<unsigned>(t.timeouts),
+                    static_cast<unsigned>(t.resyncs));
+      if (!t.version.empty()) {
+        ESP_LOGCONFIG(TAG, "  TAP %04X version: %s", t.id, t.version.c_str());
+      }
+      if (!t.radio.empty()) {
+        ESP_LOGCONFIG(TAG, "  TAP %04X radio: %s", t.id, t.radio.c_str());
+      }
+      if (!t.init_result.empty()) {
+        ESP_LOGCONFIG(TAG, "  TAP %04X init: %s", t.id, t.init_result.c_str());
+      }
+      if (t.period_0 >= 0 || t.period_1 >= 0) {
+        ESP_LOGCONFIG(TAG, "  TAP %04X report period: %d / %d", t.id, t.period_0, t.period_1);
+      }
+      if (!t.pv_session.empty()) {
+        ESP_LOGCONFIG(TAG, "  TAP %04X session: %s", t.id, t.pv_session.c_str());
+      }
+      if (queries_) {
+        ESP_LOGCONFIG(TAG, "  TAP %04X queries: reads=%u not_taken=%u writes=%u answers=%u", t.id,
+                      static_cast<unsigned>(t.sent_reads), static_cast<unsigned>(t.not_taken),
+                      static_cast<unsigned>(t.sent_writes), static_cast<unsigned>(t.answers));
+        for (const auto &a : t.query_answers) {
+          ESP_LOGCONFIG(TAG, "  TAP %04X answer %04X: %s", t.id, a.first, a.second.c_str());
+        }
+      }
+    }
   }
 }
 

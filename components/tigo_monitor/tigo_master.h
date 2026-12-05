@@ -807,6 +807,14 @@ class Housekeeping {
   // What came back for a request due() made; ok false if nothing did.
   void on_reply(const Request &req, bool ok, const Frame &reply) {
     if (req.cmd == 0x000A && ok) version_.assign(reply.payload.begin(), reply.payload.end());
+    if (ok && req.cmd == CMD_TUNNEL && req.payload.size() >= 7 && req.payload[3] == 0x22 && req.payload[5] == 0x00) {
+      TunnelReply t;
+      if (parse_tunnel_reply(reply.payload, t) && t.sub == 0x23 && !t.data.empty()) {
+        if (req.payload[6] == 0x00) period_0_ = t.data[0];
+        else if (req.payload[6] == 0x01) period_1_ = t.data[0];
+      }
+      return;
+    }
     if (req.cmd != CMD_TUNNEL || req.payload.size() < 4 || req.payload[3] != 0x26 || !walk_waiting_) return;
     walk_waiting_ = false;
     // No reply: ask for the same page once more before giving the walk up.
@@ -828,6 +836,9 @@ class Housekeeping {
     if (next <= walk_index_ || next > 0xFFFF || walk_pages_ >= WALK_MAX_PAGES) return end_walk_();
     walk_index_ = static_cast<uint16_t>(next);
   }
+
+  int period_0() const { return period_0_; }
+  int period_1() const { return period_1_; }
 
   uint32_t sent_41() const { return sent_41_; }
   bool sends_41() const { return plan_.send_41; }
@@ -954,6 +965,7 @@ class Housekeeping {
   uint32_t next_ms_[3] = {0, 0, 0};
   uint32_t sent_41_ = 0;
   uint32_t sent_session_ = 0;
+  int period_0_ = -1, period_1_ = -1;
 };
 
 // The CCA's text queries to optimizers (tunnel sub 0x06), and its two writes.
@@ -1033,6 +1045,18 @@ class Queries {
     std::vector<std::pair<uint16_t, std::string>> out;
     out.swap(asked_answers_);
     return out;
+  }
+  // New or changed answers to the automatic QUERY_READS (!Version, !Info, !Smrt, etc.).
+  std::vector<std::pair<uint16_t, std::string>> take_read_answers() {
+    std::vector<std::pair<uint16_t, std::string>> out;
+    out.swap(read_answers_);
+    return out;
+  }
+  const std::map<uint32_t, std::string> &last_read_answers() const { return last_read_answers_; }
+  void probe_info(uint16_t tuid, uint32_t now_ms) {
+    add_(tuid, tests, now_ms);
+    add_(tuid, info, now_ms);
+    add_(tuid, mppt, now_ms);
   }
 
   Queries(uint32_t now_ms, bool writes) : writes_(writes), last_sent_ms_(now_ms - GAP_MS) {}
@@ -1158,10 +1182,18 @@ class Queries {
     else return;
     answers_++;
     remove_(tuid, k);
+    std::string clean_text = text;
+    while (!clean_text.empty() &&
+           (clean_text.back() == '\r' || clean_text.back() == '\n' || clean_text.back() == ' '))
+      clean_text.pop_back();
+    uint32_t key = (static_cast<uint32_t>(tuid) << 8) | static_cast<uint32_t>(k);
+    auto prev = last_read_answers_.find(key);
+    if (prev == last_read_answers_.end() || prev->second != clean_text) {
+      last_read_answers_[key] = clean_text;
+      read_answers_.push_back({tuid, clean_text});
+    }
     if (k == info || k == mppt) {
-      std::string t = text;
-      while (!t.empty() && (t.back() == '\r' || t.back() == '\n' || t.back() == ' ')) t.pop_back();
-      (k == info ? setups_[tuid].info : setups_[tuid].mppt) = t;
+      (k == info ? setups_[tuid].info : setups_[tuid].mppt) = clean_text;
     }
     if (k == info && f.size() > 8 && f[8] == "00") {
       if (writes_) add_(tuid, w255, now_ms);
@@ -1193,6 +1225,8 @@ class Queries {
   std::vector<Item> pending_;
   std::map<uint16_t, Setup> setups_;
   std::vector<std::pair<uint16_t, std::string>> asked_answers_;
+  std::vector<std::pair<uint16_t, std::string>> read_answers_;
+  std::map<uint32_t, std::string> last_read_answers_;
   std::map<uint16_t, uint32_t> heard_ms_;
   std::set<uint16_t> smart_written_;  // nodes sent the Smrt write this session
   uint32_t sent_reads_ = 0, sent_writes_ = 0, answers_ = 0;

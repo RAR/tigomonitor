@@ -25,7 +25,7 @@ See docs/superpowers/specs/2026-10-29-esp32-bus-master-design.md.
 import esphome.codegen as cg
 import esphome.config_validation as cv
 import esphome.final_validate as fv
-from esphome.components import binary_sensor, sensor, switch, text_sensor, uart
+from esphome.components import binary_sensor, button, sensor, switch, text, text_sensor, uart
 from esphome.components.uart import CONF_DATA_BITS, CONF_PARITY, CONF_STOP_BITS
 from esphome.const import (
     CONF_BAUD_RATE,
@@ -34,6 +34,7 @@ from esphome.const import (
     CONF_UART_ID,
     DEVICE_CLASS_DURATION,
     DEVICE_CLASS_PROBLEM,
+    ENTITY_CATEGORY_CONFIG,
     ENTITY_CATEGORY_DIAGNOSTIC,
     STATE_CLASS_MEASUREMENT,
     STATE_CLASS_TOTAL_INCREASING,
@@ -43,11 +44,14 @@ from esphome.const import (
 
 CODEOWNERS = ["@RAR"]
 DEPENDENCIES = ["uart"]
-AUTO_LOAD = ["sensor", "text_sensor", "binary_sensor", "switch", "tigo_monitor"]
+AUTO_LOAD = ["sensor", "text_sensor", "binary_sensor", "switch", "text", "button", "tigo_monitor"]
 
 tigo_master_ns = cg.esphome_ns.namespace("tigo_master")
 TigoMasterComponent = tigo_master_ns.class_("TigoMasterComponent", cg.Component, uart.UARTComponent)
 PvOutputSwitch = tigo_master_ns.class_("PvOutputSwitch", switch.Switch)
+OptimizerInputText = tigo_master_ns.class_("OptimizerInputText", text.Text)
+AddOptimizerButton = tigo_master_ns.class_("AddOptimizerButton", button.Button)
+RemoveOptimizerButton = tigo_master_ns.class_("RemoveOptimizerButton", button.Button)
 tigo_monitor_ns = cg.esphome_ns.namespace("tigo_monitor")
 TigoMonitorComponent = tigo_monitor_ns.class_("TigoMonitorComponent")
 
@@ -60,6 +64,16 @@ CONF_STARTUP = "startup"
 CONF_HOUSEKEEPING = "housekeeping"
 CONF_QUERIES = "queries"
 CONF_OPTIMIZER_WRITES = "optimizer_writes"
+CONF_TABLE_WRITES = "table_writes"
+CONF_OPTIMIZER_INPUT = "optimizer_input"
+CONF_ADD_OPTIMIZER = "add_optimizer"
+CONF_REMOVE_OPTIMIZER = "remove_optimizer"
+CONF_INITIALIZE_TAP = "initialize_tap"
+CONF_CHANNEL = "channel"
+CONF_PAN = "pan"
+CONF_KEY = "key"
+CONF_PROFILE = "profile"
+CONF_REPORT_PERIOD = "report_period"
 CONF_PROBLEM = "problem"
 CONF_DISCOVERY_REMAINING = "discovery_remaining"
 CONF_TAKEOVERS = "takeovers"
@@ -91,9 +105,62 @@ def _unique_taps(value):
     return value
 
 
+def _pan_id(value):
+    value = cv.hex_int(value)
+    if not 1 <= value <= 0xFFFE:
+        raise cv.Invalid("a PAN id must be 0x0001-0xFFFE")
+    return value
+
+
+def _network_key(value):
+    s = cv.string_strict(value).strip().replace(" ", "")
+    if len(s) != 32:
+        raise cv.Invalid("a network key is 16 bytes (32 hex digits)")
+    try:
+        raw = bytes.fromhex(s)
+    except ValueError as err:
+        raise cv.Invalid("a network key must be 32 hex digits") from err
+    if any(b in (0x00, 0xFF) for b in raw):
+        raise cv.Invalid("a network key cannot contain 0x00 or 0xFF bytes")
+    return list(raw)
+
+
+INITIALIZE_TAP_SCHEMA = cv.Schema(
+    {
+        cv.Optional(CONF_CHANNEL): cv.int_range(min=11, max=26),
+        cv.Optional(CONF_PAN): _pan_id,
+        cv.Optional(CONF_KEY): _network_key,
+        cv.Optional(CONF_PROFILE): cv.one_of(40, 75, 120, 300, int=True),
+        cv.Optional(CONF_REPORT_PERIOD): cv.int_range(min=1, max=11),
+    }
+)
+
+
+def _initialize_tap(value):
+    if isinstance(value, bool):
+        if not value:
+            return None
+        return INITIALIZE_TAP_SCHEMA({})
+    if isinstance(value, dict):
+        return INITIALIZE_TAP_SCHEMA(value)
+    raise cv.Invalid("initialize_tap must be true, false, or a mapping of radio settings (channel, pan, key, profile)")
+
+
+def _initialize_tap_single_tap(config):
+    if config.get(CONF_INITIALIZE_TAP) is not None and len(config.get(CONF_TAPS, [])) > 1:
+        raise cv.Invalid("initialize_tap does not support multiple TAPs")
+    return config
+
+
 def _writes_need_queries(config):
     if config[CONF_OPTIMIZER_WRITES] and not config[CONF_QUERIES]:
         raise cv.Invalid(f"{CONF_OPTIMIZER_WRITES} needs {CONF_QUERIES}: the writes follow the queries' answers")
+    return config
+
+
+def _buttons_need_input(config):
+    if (CONF_ADD_OPTIMIZER in config or CONF_REMOVE_OPTIMIZER in config) and CONF_OPTIMIZER_INPUT not in config:
+        raise cv.Invalid(f"{CONF_ADD_OPTIMIZER} and {CONF_REMOVE_OPTIMIZER} require {CONF_OPTIMIZER_INPUT}")
     return config
 
 
@@ -117,6 +184,24 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_HOUSEKEEPING, default=False): cv.boolean,
             cv.Optional(CONF_QUERIES, default=False): cv.boolean,
             cv.Optional(CONF_OPTIMIZER_WRITES, default=False): cv.boolean,
+            cv.Optional(CONF_TABLE_WRITES, default=False): cv.boolean,
+            cv.Optional(CONF_INITIALIZE_TAP): _initialize_tap,
+            cv.Optional(CONF_OPTIMIZER_INPUT): text.text_schema(
+                OptimizerInputText,
+                icon="mdi:barcode-scan",
+                mode="TEXT",
+                entity_category=ENTITY_CATEGORY_CONFIG,
+            ),
+            cv.Optional(CONF_ADD_OPTIMIZER): button.button_schema(
+                AddOptimizerButton,
+                icon="mdi:plus-circle-outline",
+                entity_category=ENTITY_CATEGORY_CONFIG,
+            ),
+            cv.Optional(CONF_REMOVE_OPTIMIZER): button.button_schema(
+                RemoveOptimizerButton,
+                icon="mdi:minus-circle-outline",
+                entity_category=ENTITY_CATEGORY_CONFIG,
+            ),
             # What tigo_monitor's check reads off the uart it is given: the bus's.
             cv.Optional(CONF_BAUD_RATE, default=38400): cv.one_of(38400, int=True),
             cv.Optional(CONF_DATA_BITS, default=8): cv.one_of(8, int=True),
@@ -156,6 +241,8 @@ CONFIG_SCHEMA = cv.All(
     cv.only_on_esp32,
     cv.only_with_framework("esp-idf"),
     _writes_need_queries,
+    _initialize_tap_single_tap,
+    _buttons_need_input,
 )
 
 
@@ -212,6 +299,19 @@ async def to_code(config):
     cg.add(var.set_startup(config[CONF_STARTUP]))
     cg.add(var.set_housekeeping(config[CONF_HOUSEKEEPING]))
     cg.add(var.set_queries(config[CONF_QUERIES], config[CONF_OPTIMIZER_WRITES]))
+    cg.add(var.set_table_writes(config[CONF_TABLE_WRITES]))
+    if config.get(CONF_INITIALIZE_TAP) is not None:
+        init_cfg = config[CONF_INITIALIZE_TAP]
+        cg.add(
+            var.set_initialize_tap(
+                True,
+                init_cfg.get(CONF_CHANNEL, 0),
+                init_cfg.get(CONF_PAN, 0),
+                init_cfg.get(CONF_PROFILE, 0),
+                init_cfg.get(CONF_KEY, []),
+                init_cfg.get(CONF_REPORT_PERIOD, 0),
+            )
+        )
     if CONF_STATUS in config:
         cg.add(var.set_status_sensor(await text_sensor.new_text_sensor(config[CONF_STATUS])))
     if CONF_PROBLEM in config:
@@ -226,3 +326,12 @@ async def to_code(config):
         sw = await switch.new_switch(config[CONF_PV_OUTPUT])
         cg.add(sw.set_parent(var))
         cg.add(var.set_pv_switch(sw))
+    if CONF_OPTIMIZER_INPUT in config:
+        inp = await text.new_text(config[CONF_OPTIMIZER_INPUT])
+        cg.add(var.set_optimizer_input(inp))
+    if CONF_ADD_OPTIMIZER in config:
+        btn = await button.new_button(config[CONF_ADD_OPTIMIZER])
+        cg.add(btn.set_parent(var))
+    if CONF_REMOVE_OPTIMIZER in config:
+        btn = await button.new_button(config[CONF_REMOVE_OPTIMIZER])
+        cg.add(btn.set_parent(var))

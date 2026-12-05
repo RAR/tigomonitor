@@ -908,6 +908,7 @@ struct MultiTap {
     int reads_silent_after_erase = 0;  // table pages unanswered after an erase: a TAP restarting
     bool tables_silent = false;        // no table page answered, though polls are
     bool erased = false;
+    uint8_t period[2] = {3, 3};
   };
   bool other_master = false;  // every answer comes with another master's poll beside it
   // Every request in order: (TAP, cmd, the tunnel sub or 0, the first payload byte after the header or 0).
@@ -1115,6 +1116,20 @@ struct MultiTap {
         t->erased = true;
         r.payload.push_back(0x00);
         return true;
+      }
+      if (sub == 0x22) {
+        r.payload[3] = 0x23;
+        if (args.size() >= 2 && args[0] == 0x00 && args[1] <= 1) {
+          r.payload.push_back(t->period[args[1]]);
+          return true;
+        }
+        if (args.size() >= 3 && args[0] == 0x01 && args[1] <= 1) {
+          uint8_t prev = t->period[args[1]];
+          t->period[args[1]] = args[2];
+          r.payload.push_back(prev);
+          return true;
+        }
+        return false;
       }
       if (sub == 0x29) {
         t->writes.push_back(args);
@@ -3141,7 +3156,170 @@ static void test_resort_another_master_mid_bracket() {
   CHECK(rig.core->request_resort_stop(why));
 }
 
+// initialize_tap: a TAP on factory radio settings (channel 0, all-zero key)
+// is automatically provisioned on startup, without needing table_writes or
+// startup mode (it asks GET_MAC_NOW first when startup is off).
+static void test_initialize_tap_provisions_factory_tap() {
+  MultiTap bus;
+  bus.taps = {{0x1201, 1}};
+  give_radio(bus, 0x1201, factory_radio());
+  std::vector<std::string> lines;
+  MasterCore core(&bus.port, [&](int, const std::string &l) { lines.push_back(l); }, nullptr, nullptr, 0x1201, false,
+                  /*startup=*/false);
+  MasterCore::InitializeTapConfig cfg;
+  cfg.enabled = true;
+  core.set_initialize_tap(cfg);
+  CHECK(core.open());
+  run_for(core, 0, 20000, 50);
+  const auto *t = bus.at(0x1201);
+  CHECK(t->cfg.channel == 15);
+  CHECK(t->cfg.pan == 0x0001);
+  CHECK(std::none_of(t->cfg.key.begin(), t->cfg.key.end(), [](uint8_t b) { return b == 0x00 || b == 0xFF; }));
+  CHECK(t->cfg_stored == t->cfg);  // MultiTap reports G8.59, so CMD_STORE was sent and committed
+  CHECK(core.status().table_edit.finished && core.status().table_edit.ok);
+  core.close();
+}
+
+// initialize_tap with overrides: uses configured channel, PAN, profile, and key.
+static void test_initialize_tap_respects_overrides() {
+  MultiTap bus;
+  bus.taps = {{0x1201, 1}};
+  give_radio(bus, 0x1201, factory_radio());
+  MasterCore core(&bus.port, [](int, const std::string &) {}, nullptr, nullptr, 0x1201, false, /*startup=*/true);
+  MasterCore::InitializeTapConfig cfg;
+  cfg.enabled = true;
+  cfg.channel = 20;
+  cfg.pan = 0x4C3D;
+  cfg.profile = 120;
+  cfg.has_key = true;
+  for (int i = 0; i < 16; i++) cfg.key[i] = static_cast<uint8_t>(0x21 + i);
+  core.set_initialize_tap(cfg);
+  CHECK(core.open());
+  run_for(core, 0, 20000, 50);
+  const auto *t = bus.at(0x1201);
+  CHECK(t->cfg.channel == 20);
+  CHECK(t->cfg.pan == 0x4C3D);
+  CHECK(t->cfg.map[0] == 20);  // 120-optimizer profile
+  CHECK(t->cfg.key == cfg.key);
+  CHECK(t->cfg_stored == t->cfg);
+  core.close();
+}
+
+// initialize_tap: a TAP already initialized (valid channel 11..26 and non-zero key)
+// bypasses provisioning without writing anything.
+static void test_initialize_tap_bypasses_initialized_tap() {
+  MultiTap bus;
+  bus.taps = {{0x1201, 1}};
+  give_radio(bus, 0x1201, radio(25, 0x7E21, 0x30));
+  std::vector<std::string> lines;
+  MasterCore core(&bus.port, [&](int, const std::string &l) { lines.push_back(l); }, nullptr, nullptr, 0x1201, false,
+                  /*startup=*/false);
+  MasterCore::InitializeTapConfig cfg;
+  cfg.enabled = true;
+  core.set_initialize_tap(cfg);
+  CHECK(core.open());
+  run_for(core, 0, 20000, 50);
+  const auto *t = bus.at(0x1201);
+  CHECK(t->cfg_reads == 1);
+  CHECK(t->cfg.channel == 25 && t->cfg.pan == 0x7E21 && t->cfg.key[0] == 0x30);
+  CHECK(!core.status().table_edit.active && !core.status().table_edit.finished);
+  bool bypassed = false;
+  for (const auto &l : lines)
+    if (l.find("initialize_tap") != std::string::npos && l.find("bypassing") != std::string::npos) bypassed = true;
+  CHECK(bypassed);
+  core.close();
+}
+
+// initialize_tap: if more than one TAP is configured or detected at the factory
+// address, logs an error and does nothing.
+static void test_initialize_tap_rejects_multiple_taps() {
+  {
+    MultiTap bus;
+    bus.taps = {{0x1201, 1}, {0x1202, 2}};
+    give_radio(bus, 0x1201, factory_radio());
+    give_radio(bus, 0x1202, factory_radio());
+    std::vector<std::string> lines;
+    MasterCore core(&bus.port, [&](int, const std::string &l) { lines.push_back(l); }, nullptr, nullptr, 0x1201, false,
+                    false);
+    core.set_taps({{0x1201, {}}, {0x1202, {}}});
+    MasterCore::InitializeTapConfig cfg;
+    cfg.enabled = true;
+    core.set_initialize_tap(cfg);
+    CHECK(core.open());
+    run_for(core, 0, 20000, 50);
+    CHECK(bus.at(0x1201)->cfg.channel == 0 && bus.at(0x1202)->cfg.channel == 0);
+    int errs = 0;
+    for (const auto &l : lines)
+      if (l.find("initialize_tap: multiple TAPs") != std::string::npos) errs++;
+    CHECK(errs == 1);
+    core.close();
+  }
+  {
+    // A second TAP detected at 0x1235 during startup scan also prevents initialization.
+    MultiTap bus;
+    bus.taps = {{0x1201, 1}, {0x1235, 9}};
+    give_radio(bus, 0x1201, factory_radio());
+    std::vector<std::string> lines;
+    MasterCore core(&bus.port, [&](int, const std::string &l) { lines.push_back(l); }, nullptr, nullptr, 0x1201, false,
+                    /*startup=*/true);
+    MasterCore::InitializeTapConfig cfg;
+    cfg.enabled = true;
+    core.set_initialize_tap(cfg);
+    CHECK(core.open());
+    run_for(core, 0, 20000, 50);
+    CHECK(bus.at(0x1201)->cfg.channel == 0);
+    int errs = 0;
+    for (const auto &l : lines)
+      if (l.find("initialize_tap: multiple TAPs") != std::string::npos) errs++;
+    CHECK(errs == 1);
+    core.close();
+  }
+}
+
+static void test_initialize_tap_repairs_bad_map_keeping_network() {
+  MultiTap bus;
+  bus.taps = {{0x1201, 1}};
+  mp::RadioBlock bad = radio(15, 0x4039, 0x30);
+  bad.map = {0x14, 0x03, 0x02, 0x01, 0x00, 0x00, 0x00, 0x00, 0x1c, 0x03};
+  give_radio(bus, 0x1201, bad);
+  MasterCore core(&bus.port, nullptr, nullptr, nullptr, 0x1201, false, /*startup=*/false);
+  MasterCore::InitializeTapConfig cfg;
+  cfg.enabled = true;
+  core.set_initialize_tap(cfg);
+  CHECK(core.open());
+  run_for(core, 0, 20000, 50);
+  const auto *t = bus.at(0x1201);
+  CHECK(t->cfg.channel == 15);
+  CHECK(t->cfg.pan == 0x4039);
+  CHECK(t->cfg.key[0] == 0x30);
+  CHECK(mp::profile_for_map(t->cfg.map) == 40);
+  core.close();
+}
+
+static void test_initialize_tap_sets_unset_period() {
+  MultiTap bus;
+  bus.taps = {{0x1201, 1}};
+  bus.at(0x1201)->period[0] = 0;
+  bus.at(0x1201)->period[1] = 0;
+  give_radio(bus, 0x1201, radio(15, 0x4039, 0x30));
+  MasterCore core(&bus.port, nullptr, nullptr, nullptr, 0x1201, false, /*startup=*/false, /*housekeeping=*/true);
+  MasterCore::InitializeTapConfig cfg;
+  cfg.enabled = true;
+  core.set_initialize_tap(cfg);
+  CHECK(core.open());
+  run_for(core, 0, 20000, 50);
+  CHECK(bus.at(0x1201)->period[0] == 3);
+  CHECK(bus.at(0x1201)->period[1] == 3);
+  core.close();
+}
+
 int main() {
+  test_initialize_tap_provisions_factory_tap();
+  test_initialize_tap_respects_overrides();
+  test_initialize_tap_bypasses_initialized_tap();
+  test_initialize_tap_rejects_multiple_taps();
+  test_initialize_tap_repairs_bad_map_keeping_network();
+  test_initialize_tap_sets_unset_period();
   test_resort_failed_write_keeps_the_old_networks();
   test_resort_resume_with_joined_tables_stays_stopped();
   test_resort_a_lost_list_ack_is_tried_again();

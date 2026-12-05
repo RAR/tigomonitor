@@ -17,6 +17,9 @@ using namespace esphome::tigo_monitor;
 #define LOGE(...) log_(3, __VA_ARGS__)
 #define LOGW(...) log_(4, __VA_ARGS__)
 #define LOGI(...) log_(6, __VA_ARGS__)
+#define LOGD(...) log_(7, __VA_ARGS__)
+#define LOGV(...) log_(8, __VA_ARGS__)
+#define LOGVV(...) log_(9, __VA_ARGS__)
 using master::Bytes;
 using master::Frame;
 
@@ -1064,7 +1067,7 @@ void MasterCore::settle_table_job_(uint32_t now_ms) {
   bool done = table_job_->finished();
   sync_table_status_(done);
   if (!done) return;
-  // Giving a TAP its radio settings touches no table: nothing to save,
+    // Giving a TAP its radio settings touches no table: nothing to save,
   // watch or follow.
   if (std::string(table_job_->kind()) == "provision" || std::string(table_job_->kind()) == "period") {
     const char *what = std::string(table_job_->kind()) == "period" ? "report period" : "radio settings";
@@ -1072,9 +1075,33 @@ void MasterCore::settle_table_job_(uint32_t now_ms) {
       LOGI("bus master: %s: %s", what, table_job_->message().c_str());
     else
       LOGW("bus master: %s: stopped: %s", what, table_job_->message().c_str());
-    // A TAP's network changed: every TAP is told the others' again.
-    if (table_job_->ok() && !table_job_->dry_run() && std::string(table_job_->kind()) == "provision")
+    // A TAP's network changed: update its cached radio settings and tell
+    // every TAP the others' networks again.
+    if (table_job_->ok() && !table_job_->dry_run() && std::string(table_job_->kind()) == "provision") {
+      auto *pj = static_cast<master::ProvisionJob *>(table_job_.get());
+      {
+        std::lock_guard<std::mutex> lock(mu_);
+        tap->radio = pj->block();
+        tap->st.radio = tap->radio->describe();
+        tap->st.init_result = table_job_->message();
+      }
+      sync_key_words_();
       known_networks_due_();
+      if (pj->reset()) {
+        drop_housekeeping_(*tap);
+        tap->period_0 = tap->period_1 = -1;
+        tap->st.period_0 = tap->st.period_1 = -1;
+        tap->period_checked = false;
+      }
+    } else if (!table_job_->ok() && std::string(table_job_->kind()) == "provision") {
+      std::lock_guard<std::mutex> lock(mu_);
+      tap->st.init_result = "failed: " + table_job_->message();
+    } else if (table_job_->ok() && !table_job_->dry_run() && std::string(table_job_->kind()) == "period") {
+      auto *per = static_cast<master::PeriodJob *>(table_job_.get());
+      std::lock_guard<std::mutex> lock(mu_);
+      tap->period_0 = tap->period_1 = per->code();
+      tap->st.period_0 = tap->st.period_1 = per->code();
+    }
     table_job_.reset();
     return;
   }
@@ -1256,11 +1283,106 @@ void MasterCore::take_config_reply_(Tap &t, const Frame &reply) {
   {
     std::lock_guard<std::mutex> lock(mu_);
     t.radio = b;
+    t.st.radio = b.describe();
   }
   sync_key_words_();
   // A network the others haven't been told about (a TAP read for the first
   // time after start, or changed): every TAP is owed an 0xE1 again.
   if (changed) known_networks_due_();
+  maybe_initialize_tap_(t);
+}
+
+void MasterCore::maybe_initialize_tap_(Tap &t) {
+  if (!initialize_tap_.enabled || t.init_checked || !t.radio) return;
+  t.init_checked = true;
+  if (several_() || !status().extra_taps.empty()) {
+    if (!init_multi_tap_logged_) {
+      init_multi_tap_logged_ = true;
+      LOGE("bus master: initialize_tap: multiple TAPs detected on the bus; multiple TAPs are not supported, skipping initialization");
+    }
+    std::lock_guard<std::mutex> lock(mu_);
+    t.st.init_result = "skipped: multiple TAPs detected";
+    return;
+  }
+  bool factory = is_factory_radio_(*t.radio);
+  int cur_profile = master::profile_for_map(t.radio->map);
+  bool bad_map = (cur_profile == 0);
+  bool profile_mismatch = (initialize_tap_.profile != 0 && cur_profile != initialize_tap_.profile);
+  if (!factory && !bad_map && !profile_mismatch) {
+    LOGI("bus master: initialize_tap: TAP %04X is already initialized (channel %u); bypassing", t.id,
+         static_cast<unsigned>(t.radio->channel));
+    std::lock_guard<std::mutex> lock(mu_);
+    t.st.init_result = "bypassed (channel " + std::to_string(t.radio->channel) + ")";
+    return;
+  }
+  if (t.mac.size() != 8) {
+    LOGE("bus master: initialize_tap: TAP %04X is on factory radio settings, but its MAC is unknown; skipping initialization",
+         t.id);
+    std::lock_guard<std::mutex> lock(mu_);
+    t.st.init_result = "skipped: TAP MAC unknown";
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (table_job_running_) {
+      LOGW("bus master: initialize_tap: another job is already running; skipping initialization");
+      t.st.init_result = "skipped: another job running";
+      return;
+    }
+    master::RadioBlock block;
+    int p = initialize_tap_.profile;
+    master::map_for_profile(p == 300 ? 24 : p == 120 ? 20 : p == 75 ? 14 : 12, block.map);
+    block.keep_tap_profile = (p == 0);
+    block.burden = t.st.discovery.node_count;
+    if (!factory) {
+      // Keep the active channel, PAN, and key so already-joined optimizers stay paired
+      // while repairing a non-standard/corrupted mesh map or applying a new profile.
+      block.keep_network = true;
+      block.shared_key = false;
+      block.channel = t.radio->channel;
+      block.pan = t.radio->pan;
+      block.key = t.radio->key;
+    } else {
+      block.channel = initialize_tap_.channel ? initialize_tap_.channel : master::channel_for({});
+      block.pan = initialize_tap_.pan ? initialize_tap_.pan : master::pan_for(t.mac, {});
+      if (initialize_tap_.has_key) {
+        block.key = initialize_tap_.key;
+      } else {
+        std::random_device rd;
+        block.key = master::key_from([&rd]() { return static_cast<uint8_t>(rd()); });
+      }
+    }
+    block.saved_by_store = master::saves_with_store(t.st.version);
+    LOGW("bus master: initialize_tap: TAP %04X %s (channel %u); provisioning %s", t.id,
+         factory ? "is on factory radio settings"
+                 : bad_map ? "has non-standard slot map" : "profile differs from config",
+         static_cast<unsigned>(t.radio->channel), block.describe().c_str());
+    t.st.init_result = "initializing: " + block.describe();
+    start_table_job_(std::make_unique<master::ProvisionJob>(t.mac, block, /*reset=*/true, /*dry_run=*/false), t.id);
+  }
+}
+
+void MasterCore::maybe_initialize_period_(Tap &t) {
+  if (!initialize_tap_.enabled || t.period_checked || !t.init_checked) return;
+  if (!housekeeping_on_ && initialize_tap_.report_period == 0) return;
+  if (t.lost || t.timeouts_in_a_row > 0 || t.st.polls == 0) return;
+  if (several_() || !status().extra_taps.empty() || t.mac.size() != 8) return;
+  std::lock_guard<std::mutex> lock(mu_);
+  if (table_job_running_ || table_job_ || table_job_pending_) return;
+  t.period_checked = true;
+  uint8_t want = initialize_tap_.report_period ? initialize_tap_.report_period : 3;
+  // If we already heard both period settings and they match, skip starting PeriodJob.
+  if (t.period_0 >= 0 && t.period_1 >= 0) {
+    bool unset = (t.period_0 == 0 || t.period_1 == 0);
+    bool mismatch = (initialize_tap_.report_period != 0 && (t.period_0 != want || t.period_1 != want));
+    if (!unset && !mismatch) {
+      LOGI("bus master: initialize_tap: TAP %04X report period already %d/%d; bypassing", t.id, t.period_0, t.period_1);
+      return;
+    }
+  }
+  LOGW("bus master: initialize_tap: checking/setting TAP %04X report period to %s", t.id,
+       master::period_code_text(want).c_str());
+  start_table_job_(std::make_unique<master::PeriodJob>(t.mac, want, /*dry_run=*/false), t.id);
 }
 
 // The opening asks each TAP for its settings once; one that didn't answer
@@ -1373,12 +1495,24 @@ bool MasterCore::send_known_networks_(Tap &t, uint32_t now_ms) {
 }
 
 void MasterCore::restart_taps_() {
+  init_multi_tap_logged_ = false;
   for (auto &t : taps_) {
     t->window = master::WindowKeeper();
     drop_housekeeping_(*t);
     t->queries.reset();
     t->readdressed = false;
     t->timeouts_in_a_row = 0;
+    if (initialize_tap_.enabled) {
+      t->config_read_sent = false;
+      t->init_mac_asked = false;
+      t->init_checked = false;
+      t->period_0 = t->period_1 = -1;
+      t->period_checked = false;
+      t->cfg_tries = 0;
+      t->cfg_try_ms = 0;
+      t->cfg_gave_up = false;
+      t->radio.reset();
+    }
   }
 }
 
@@ -1423,6 +1557,8 @@ bool MasterCore::open() {
     fresh.mac = t->st.mac;
     fresh.version = t->st.version;
     fresh.key = t->st.key;  // its settings, read before, are still known
+    fresh.radio = t->st.radio;
+    fresh.init_result = t->st.init_result;
     t->st = fresh;
     t->lost = false;
     t->lost_misses = 0;
@@ -1598,13 +1734,25 @@ bool MasterCore::transact(uint16_t dest, uint16_t cmd, const Bytes &payload, Fra
   }
 
   auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  // Allow an in-progress frame (e.g. a large 0x0149 poll reply at 38400 baud)
+  // up to 300 ms of extra byte-stream time to finish instead of cutting it off.
+  auto in_frame_cap = deadline + std::chrono::milliseconds(300);
   bool got = false, refused = false, not_taken = false;
   bool query = cmd == master::CMD_TUNNEL && payload.size() > 3 && payload[3] == 0x06;
+  size_t rx_total = 0;
   char buf[512];
   while ((all || !got) && !foreign && !refused && !not_taken) {
-    int left = static_cast<int>(
-        std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count());
-    if (left <= 0) break;
+    auto now_tp = std::chrono::steady_clock::now();
+    int left = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now_tp).count());
+    if (left <= 0) {
+      if (!all && !got && splitter_.in_frame() && now_tp < in_frame_cap) {
+        int cap_left = static_cast<int>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(in_frame_cap - now_tp).count());
+        left = std::min(cap_left, 50);
+      } else {
+        break;
+      }
+    }
     int64_t polled_from = steady_ms();
     int n = port_->read(buf, sizeof(buf), left);
     // A wait that ran past its timeout: the process was held up mid-request,
@@ -1612,7 +1760,11 @@ bool MasterCore::transact(uint16_t dest, uint16_t cmd, const Bytes &payload, Fra
     int64_t polled = steady_ms();
     if (polled - polled_from > left + OVERRUN_SLACK_MS)
       note_pause_(static_cast<uint32_t>(polled - polled_from - left), polled);
-    if (n <= 0) break;
+    if (n <= 0) {
+      if (!all && !got && splitter_.in_frame() && std::chrono::steady_clock::now() < in_frame_cap) continue;
+      break;
+    }
+    rx_total += static_cast<size_t>(n);
     if (on_rx_) {
       int64_t t0 = steady_ms();
       on_rx_(buf, static_cast<size_t>(n));
@@ -1650,6 +1802,8 @@ bool MasterCore::transact(uint16_t dest, uint16_t cmd, const Bytes &payload, Fra
   if (foreign) return another_master();
   refused_ = refused && !got;
   not_taken_ = not_taken && !got;
+  if (!got && !all && splitter_.in_frame())
+    LOGW("bus master: request %04X timed out mid-frame (rx=%zu bytes)", cmd, rx_total);
   return got;
 }
 
@@ -1717,7 +1871,16 @@ void MasterCore::tap_answered_(Tap &t) {
   t.known_due = true;  // it may have lost power, and its list with it
   t.known_tries = 0;
   t.known_next_ms = 0;
-  if (!t.radio && t.cfg_gave_up) {
+  if (initialize_tap_.enabled) {
+    std::lock_guard<std::mutex> lock(mu_);
+    t.config_read_sent = false;
+    t.init_mac_asked = false;
+    t.init_checked = false;
+    t.cfg_gave_up = false;
+    t.cfg_tries = 0;
+    t.cfg_try_ms = 0;
+    t.radio.reset();
+  } else if (!t.radio && t.cfg_gave_up) {
     std::lock_guard<std::mutex> lock(mu_);
     t.cfg_gave_up = false;
     t.cfg_tries = 0;
@@ -1934,6 +2097,24 @@ void MasterCore::tick_(uint32_t now_ms) {
   Tap *tp = next_tap_(now_ms);
   if (!tp) return;
   Tap &t = *tp;
+  if (initialize_tap_.enabled && (several_() || !status().extra_taps.empty()) && !init_multi_tap_logged_) {
+    init_multi_tap_logged_ = true;
+    for (auto &x : taps_) x->init_checked = true;
+    LOGE("bus master: initialize_tap: multiple TAPs detected on the bus; multiple TAPs are not supported, skipping initialization");
+  }
+  if (initialize_tap_.enabled && !several_() && status().extra_taps.empty() && t.mac.empty() && !t.init_mac_asked &&
+      !t.lost) {
+    t.init_mac_asked = true;
+    if (master::may_send(master::CMD_GET_MAC_NOW, {}, bench_, /*startup=*/true)) {
+      Frame r;
+      if (transact(t.id, master::CMD_GET_MAC_NOW, {}, r) && r.payload.size() >= 8) {
+        std::lock_guard<std::mutex> lock(mu_);
+        t.mac.assign(r.payload.begin(), r.payload.begin() + 8);
+        t.st.mac = master::mac_hex(t.mac);
+      }
+      return;
+    }
+  }
   if (!t.version_asked && !t.lost) {
     // A TAP just re-addressed gets the CCA's bring-up, which asks it anyway.
     if (t.readdressed) {
@@ -2165,11 +2346,21 @@ void MasterCore::tick_(uint32_t now_ms) {
     t.st.sent_reads = t.queries->sent_reads();
     t.st.sent_writes = t.queries->sent_writes();
     t.st.answers = t.queries->answers();
+    if (!t.st.query_answers.empty() &&
+        (t.last_live_pkt_ms == 0 ? now_ms > 60000 : now_ms - t.last_live_pkt_ms > 60000) &&
+        now_ms - t.last_probe_ms >= 60000) {
+      t.last_probe_ms = now_ms;
+      for (const auto &qa : t.st.query_answers) {
+        t.queries->probe_info(qa.first, now_ms);
+      }
+    }
   }
   if (!req.cmd) return;  // nothing due: a lost TAP's window keeper waiting out a backoff
   // A provisioning check (dry run) only reads, and never builds the write:
   // its reads go with neither switch on, as other checks do.
-  bool provision_ok = req.provision && (bench_ || table_writes_on_ || (job_here && table_job_ && table_job_->dry_run()));
+  bool provision_ok =
+      req.provision &&
+      (bench_ || table_writes_on_ || initialize_tap_.enabled || (job_here && table_job_ && table_job_->dry_run()));
   // A re-sort's PV off is allowed inside its bracket (resort.h), which
   // always ends with PV on to every TAP.
   if (!master::may_send(req.cmd, req.payload, bench_, bring_up, writes_on_, (t.pv && t.pv->off()) || req.resort,
@@ -2192,6 +2383,26 @@ void MasterCore::tick_(uint32_t now_ms) {
   in_flight_ = &t;
   bool ok = transact(t.id, req.cmd, req.payload, reply, req.wait_ms ? req.wait_ms : REPLY_TIMEOUT_MS);
   in_flight_ = nullptr;
+  if (req.cmd == master::CMD_TUNNEL && req.payload.size() >= 11 && req.payload[3] == master::SUB_HOUSEKEEPING) {
+    uint16_t tuid = static_cast<uint16_t>(req.payload[5] << 8 | req.payload[6]);
+    uint8_t stream = req.payload[10];
+    LOGVV("bus master: 0x0041 SetPgw stream %02X -> %04X (%s)", stream, tuid, ok ? "acked" : "no ack");
+  }
+  if (req.cmd == master::CMD_TUNNEL && req.payload.size() > 7 && req.payload[3] == 0x06) {
+    bool is_write = req.payload[7] == '#' ||
+                    (req.payload.size() > 14 && req.payload[7] == '^' &&
+                     std::memcmp(req.payload.data() + 7, "^00Smrt_", 8) == 0);
+    uint16_t tuid = static_cast<uint16_t>(req.payload[5] << 8 | req.payload[6]);
+    std::string text(reinterpret_cast<const char *>(req.payload.data() + 7), req.payload.size() - 7);
+    while (!text.empty() && (text.back() == '\r' || text.back() == '\n')) text.pop_back();
+    if (is_write) {
+      LOGI("bus master: optimizer %04X write: %s (%s)", tuid, text.c_str(),
+           ok ? "accepted by TAP" : not_taken_ ? "not taken (0x0146)" : "no ack");
+    } else {
+      LOGVV("bus master: optimizer %04X read: %s (%s)", tuid, text.c_str(),
+            ok ? "accepted by TAP" : not_taken_ ? "not taken (0x0146)" : "no ack");
+    }
+  }
   if (master::is_config_read(req.cmd, req.payload)) {
     if (!t.config_read_sent) {  // the opening's: the first of its tries
       t.cfg_tries++;
@@ -2206,7 +2417,26 @@ void MasterCore::tick_(uint32_t now_ms) {
     if (resort_job_) resort_cut_off_("another master is on the bus");
     return;
   }
-  if (t.housekeeping && !req.table_edit) t.housekeeping->on_reply(req, ok, reply);
+  if (t.housekeeping && !req.table_edit) {
+    t.housekeeping->on_reply(req, ok, reply);
+    if (ok && req.cmd == master::CMD_TUNNEL && req.payload.size() >= 7 && req.payload[3] == master::SUB_PERIOD &&
+        req.payload[5] == 0x00) {
+      uint8_t sel = req.payload[6];
+      int val = sel == 0x00 ? t.housekeeping->period_0() : sel == 0x01 ? t.housekeeping->period_1() : -1;
+      if (val >= 0) {
+        if (sel == 0x00) t.period_0 = val;
+        else t.period_1 = val;
+        {
+          std::lock_guard<std::mutex> lock(mu_);
+          t.st.period_0 = t.period_0;
+          t.st.period_1 = t.period_1;
+        }
+        LOGV("bus master: TAP %04X report period[%u] = %d (%s)", t.id, static_cast<unsigned>(sel), val,
+             master::period_code_text(val).c_str());
+      }
+    }
+  }
+  maybe_initialize_period_(t);
   if (resort_sources.from == 1 && resort_job_) {
     resort_job_->on_reply(t.id, req, ok, reply, now_ms);
     settle_resort_(now_ms);
@@ -2234,18 +2464,60 @@ void MasterCore::tick_(uint32_t now_ms) {
       LOGW("bus master: table: erased the TAP's table (%s)", ack < 0 ? "no ack; reading it back" : ack == 0 ? "done" : "refused");
     settle_table_job_(now_ms);
   }
-  if (req.cmd == master::CMD_SESSION && t.pv) {
-    t.pv->on_reply(req, ok, reply, now_ms);
-    sync_pv_status_(t);
+  if (req.cmd == master::CMD_SESSION) {
+    uint8_t val = req.payload.empty() ? 0 : req.payload[0];
+    uint8_t rep = (ok && !reply.payload.empty()) ? reply.payload[0] : 0xFF;
+    char sbuf[40];
+    if (ok) {
+      std::snprintf(sbuf, sizeof(sbuf), "%02X (reply %02X)", val, rep);
+    } else {
+      std::snprintf(sbuf, sizeof(sbuf), "%02X (no ack)", val);
+    }
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      t.st.pv_session = sbuf;
+    }
+    LOGV("bus master: PV session 0x0B00 %s", sbuf);
+    if (t.pv) {
+      t.pv->on_reply(req, ok, reply, now_ms);
+      sync_pv_status_(t);
+    }
   }
   if (ok && t.queries && req.cmd == master::CMD_POLL) {
+    if (reply.payload.size() > 2) {
+      std::string pkts;
+      std::vector<std::pair<uint16_t, std::string>> texts;
+      master::for_each_poll_packet(reply.payload, [&](uint8_t type, uint16_t tuid, const uint8_t *data, size_t n) {
+        char buf[24];
+        std::snprintf(buf, sizeof(buf), "%s%02X@%04X(%zu)", pkts.empty() ? "" : " ", type, tuid, n);
+        pkts += buf;
+        if (type == 0x07 && n > 0) {
+          std::string s(reinterpret_cast<const char *>(data), n);
+          while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' ')) s.pop_back();
+          if (!s.empty()) texts.push_back({tuid, std::move(s)});
+        }
+      });
+      if (!pkts.empty()) {
+        LOGVV("bus master: 0x0149 packets: %s", pkts.c_str());
+        for (const auto &tx : texts) {
+          LOGV("bus master: 0x0149 07@%04X: %s", tx.first, tx.second.c_str());
+        }
+        if (t.st.polls > 30) t.last_live_pkt_ms = now_ms;
+      }
+    }
     uint32_t before = t.queries->answers();
     t.queries->on_poll_reply(reply.payload, now_ms);
     for (const auto &a : t.queries->take_asked())
       LOGI(a.second.rfind("no answer", 0) == 0 ? "bus master: optimizer %04X: %s" : "bus master: optimizer %04X answered: %s",
            a.first, a.second.c_str());
+    for (const auto &a : t.queries->take_read_answers())
+      LOGV("bus master: optimizer %04X: %s", a.first, a.second.c_str());
     if (t.queries->answers() != before) {
       std::lock_guard<std::mutex> lock(mu_);
+      t.st.query_answers.clear();
+      for (const auto &kv : t.queries->last_read_answers()) {
+        t.st.query_answers.push_back({static_cast<uint16_t>(kv.first >> 8), kv.second});
+      }
       for (const auto &kv : t.queries->setups()) {
         auto &s = setups_[kv.first];
         if (!kv.second.info.empty()) s.info = kv.second.info;

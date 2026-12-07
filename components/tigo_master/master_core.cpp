@@ -2297,8 +2297,6 @@ void MasterCore::tick_(uint32_t now_ms) {
     for (const auto &a : t.queries->take_asked())
       LOGI(a.second.rfind("no answer", 0) == 0 ? "bus master: optimizer %04X: %s" : "bus master: optimizer %04X answered: %s",
            a.first, a.second.c_str());
-    for (const auto &a : t.queries->take_read_answers())
-      LOGV("bus master: optimizer %04X: %s", a.first, a.second.c_str());
     if (t.queries->answers() != before) {
       std::lock_guard<std::mutex> lock(mu_);
       for (const auto &kv : t.queries->setups()) {

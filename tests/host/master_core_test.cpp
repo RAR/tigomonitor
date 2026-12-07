@@ -3190,12 +3190,117 @@ class ChunkedReplyPort : public Transport {
   std::chrono::steady_clock::time_point sent_at_;
 };
 
+// A port that hands over a reply a byte at a time, byte_ms apart: a long reply
+// still streaming past REPLY_TIMEOUT_MS. A read waits its whole timeout for a
+// byte, as the real ports do.
+class StreamingReplyPort : public Transport {
+ public:
+  StreamingReplyPort(mp::Bytes frame, int byte_ms) : frame_(std::move(frame)), byte_ms_(byte_ms) {}
+  bool configured() const override { return true; }
+  bool open(std::string &) override { return open_ = true; }
+  void close() override { open_ = false; }
+  bool is_open() const override { return open_; }
+  bool write(const uint8_t *, size_t, std::string &) override {
+    sent_at_ = std::chrono::steady_clock::now();
+    pos_ = 0;
+    return true;
+  }
+  void drain() override {}
+  int read(char *buf, size_t, int timeout_ms) override {
+    auto due = sent_at_ + std::chrono::milliseconds(byte_ms_ * static_cast<int>(pos_ + 1));
+    if (pos_ >= frame_.size() || due - std::chrono::steady_clock::now() > std::chrono::milliseconds(timeout_ms)) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(timeout_ms));
+      return 0;
+    }
+    std::this_thread::sleep_until(due);
+    buf[0] = static_cast<char>(frame_[pos_++]);
+    return 1;
+  }
+  int baud() const override { return 38400; }
+  std::string name() const override { return "fake"; }
+
+ private:
+  mp::Bytes frame_;
+  int byte_ms_;
+  size_t pos_ = 0;
+  bool open_ = false;
+  std::chrono::steady_clock::time_point sent_at_;
+};
+
+// A port whose first reply stops halfway, silent after: the splitter is left
+// mid-frame, as by a TAP that lost power while answering.
+class HalfThenSilentPort : public Transport {
+ public:
+  HalfThenSilentPort(mp::Bytes frame, size_t half) : frame_(std::move(frame)), half_(half) {}
+  bool configured() const override { return true; }
+  bool open(std::string &) override { return open_ = true; }
+  void close() override { open_ = false; }
+  bool is_open() const override { return open_; }
+  bool write(const uint8_t *, size_t, std::string &) override {
+    writes_++;
+    return true;
+  }
+  void drain() override {}
+  int read(char *buf, size_t n, int timeout_ms) override {
+    if (writes_ == 1 && pos_ < half_) {
+      size_t k = std::min(n, half_ - pos_);
+      std::copy(frame_.begin() + pos_, frame_.begin() + pos_ + k, buf);
+      pos_ += k;
+      return static_cast<int>(k);
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(timeout_ms));
+    return 0;
+  }
+  int baud() const override { return 38400; }
+  std::string name() const override { return "fake"; }
+  int writes() const { return writes_; }
+
+ private:
+  mp::Bytes frame_;
+  size_t half_;
+  size_t pos_ = 0;
+  int writes_ = 0;
+  bool open_ = false;
+};
+
+// Requests after a frame that stopped halfway end at their own deadline: no
+// grace on a quiet line, and no warning for bytes they never got.
+static void test_transact_stalled_frame_costs_no_grace() {
+  const std::string ver = "Tigo G8.59";
+  mp::Bytes reply = mp::encode_frame(0x1201 | 0x8000, 0x000B, mp::Bytes(ver.begin(), ver.end()));
+  HalfThenSilentPort port(reply, reply.size() / 2);
+  std::vector<std::string> lines;
+  MasterCore core(&port, [&](int, const std::string &l) { lines.push_back(l); }, nullptr, nullptr, 0x1201, false, false);
+  CHECK(core.open());
+  core.tick(0);  // the reply that stops halfway
+  auto warnings = [&]() {
+    size_t k = 0;
+    for (const auto &l : lines) k += l.find("timed out mid-frame") != std::string::npos;
+    return k;
+  };
+  CHECK(warnings() == 1);
+  int64_t longest = 0;
+  for (uint32_t now = 1000; now <= 5000; now += 1000) {
+    int before = port.writes();
+    auto t0 = std::chrono::steady_clock::now();
+    core.tick(now);
+    auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    if (port.writes() > before) longest = std::max<int64_t>(longest, took);
+  }
+  printf("stalled frame: %d requests, longest after the first %lld ms, %zu warnings\n", port.writes(),
+         static_cast<long long>(longest), warnings());
+  CHECK(port.writes() > 1);
+  CHECK(longest < 200);
+  CHECK(warnings() == 1);
+  core.close();
+}
+
 static void test_transact_long_reply_grace() {
   const std::string ver = "Tigo G8.59";
   mp::Bytes reply = mp::encode_frame(0x1201 | 0x8000, 0x000B, mp::Bytes(ver.begin(), ver.end()));
   {
-    // First half arrives immediately; second half arrives at 80 ms (past REPLY_TIMEOUT_MS=50, within 300 ms grace).
-    ChunkedReplyPort port(reply, reply.size() / 2, /*pause_ms=*/80);
+    // A byte every 5 ms: the reply runs past REPLY_TIMEOUT_MS=50, within the 300 ms grace.
+    StreamingReplyPort port(reply, /*byte_ms=*/5);
     MasterCore core(&port, [](int, const std::string &) {}, nullptr, nullptr, 0x1201, false, false);
     CHECK(core.open());
     core.tick(0);
@@ -3223,6 +3328,7 @@ static void test_transact_long_reply_grace() {
 
 int main() {
   test_transact_long_reply_grace();
+  test_transact_stalled_frame_costs_no_grace();
   test_resort_failed_write_keeps_the_old_networks();
   test_resort_resume_with_joined_tables_stays_stopped();
   test_resort_a_lost_list_ack_is_tried_again();

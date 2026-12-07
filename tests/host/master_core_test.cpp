@@ -3141,7 +3141,88 @@ static void test_resort_another_master_mid_bracket() {
   CHECK(rig.core->request_resort_stop(why));
 }
 
+// A port that delivers a reply in two chunks, with a pause past REPLY_TIMEOUT_MS
+// in between, to exercise transact()'s in-frame grace window.
+class ChunkedReplyPort : public Transport {
+ public:
+  ChunkedReplyPort(mp::Bytes frame, size_t split_at, int pause_ms, bool drop_tail = false)
+      : frame_(std::move(frame)), split_at_(split_at), pause_ms_(pause_ms), drop_tail_(drop_tail) {}
+  bool configured() const override { return true; }
+  bool open(std::string &) override { return open_ = true; }
+  void close() override { open_ = false; }
+  bool is_open() const override { return open_; }
+  bool write(const uint8_t *, size_t, std::string &) override {
+    sent_at_ = std::chrono::steady_clock::now();
+    pos_ = 0;
+    return true;
+  }
+  void drain() override {}
+  int read(char *buf, size_t n, int timeout_ms) override {
+    if (pos_ >= frame_.size()) return 0;
+    if (pos_ < split_at_) {
+      size_t k = std::min(n, split_at_ - pos_);
+      std::copy(frame_.begin() + pos_, frame_.begin() + pos_ + k, buf);
+      pos_ += k;
+      return static_cast<int>(k);
+    }
+    auto elapsed =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - sent_at_).count();
+    if (drop_tail_ || elapsed < pause_ms_) {
+      int wait = std::max(1, std::min(timeout_ms, 20));
+      std::this_thread::sleep_for(std::chrono::milliseconds(wait));
+      return 0;
+    }
+    size_t k = std::min(n, frame_.size() - pos_);
+    std::copy(frame_.begin() + pos_, frame_.begin() + pos_ + k, buf);
+    pos_ += k;
+    return static_cast<int>(k);
+  }
+  int baud() const override { return 38400; }
+  std::string name() const override { return "fake"; }
+
+ private:
+  mp::Bytes frame_;
+  size_t split_at_;
+  int pause_ms_;
+  bool drop_tail_;
+  size_t pos_ = 0;
+  bool open_ = false;
+  std::chrono::steady_clock::time_point sent_at_;
+};
+
+static void test_transact_long_reply_grace() {
+  const std::string ver = "Tigo G8.59";
+  mp::Bytes reply = mp::encode_frame(0x1201 | 0x8000, 0x000B, mp::Bytes(ver.begin(), ver.end()));
+  {
+    // First half arrives immediately; second half arrives at 80 ms (past REPLY_TIMEOUT_MS=50, within 300 ms grace).
+    ChunkedReplyPort port(reply, reply.size() / 2, /*pause_ms=*/80);
+    MasterCore core(&port, [](int, const std::string &) {}, nullptr, nullptr, 0x1201, false, false);
+    CHECK(core.open());
+    core.tick(0);
+    CHECK(core.status().taps.size() == 1);
+    CHECK(core.status().taps[0].version == ver);
+    core.close();
+  }
+  {
+    // Second half never arrives: transact() gives up after the 300 ms grace and logs mid-frame timeout.
+    ChunkedReplyPort port(reply, reply.size() / 2, /*pause_ms=*/80, /*drop_tail=*/true);
+    std::vector<std::string> lines;
+    MasterCore core(&port, [&](int, const std::string &l) { lines.push_back(l); }, nullptr, nullptr, 0x1201, false,
+                    false);
+    CHECK(core.open());
+    core.tick(0);
+    CHECK(core.status().taps.size() == 1);
+    CHECK(core.status().taps[0].version.empty());
+    bool logged = false;
+    for (const auto &l : lines)
+      if (l.find("timed out mid-frame") != std::string::npos) logged = true;
+    CHECK(logged);
+    core.close();
+  }
+}
+
 int main() {
+  test_transact_long_reply_grace();
   test_resort_failed_write_keeps_the_old_networks();
   test_resort_resume_with_joined_tables_stays_stopped();
   test_resort_a_lost_list_ack_is_tried_again();

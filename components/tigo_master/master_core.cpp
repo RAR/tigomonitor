@@ -1598,13 +1598,24 @@ bool MasterCore::transact(uint16_t dest, uint16_t cmd, const Bytes &payload, Fra
   }
 
   auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  // Allow an in-progress frame (e.g. a large 0x0149 poll reply at 38400 baud)
+  // up to 300 ms of extra byte-stream time to finish instead of cutting it off.
+  auto in_frame_cap = deadline + std::chrono::milliseconds(300);
   bool got = false, refused = false, not_taken = false;
   bool query = cmd == master::CMD_TUNNEL && payload.size() > 3 && payload[3] == 0x06;
+  size_t rx_total = 0;
+  auto last_rx = std::chrono::steady_clock::now();
   char buf[512];
   while ((all || !got) && !foreign && !refused && !not_taken) {
-    int left = static_cast<int>(
-        std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count());
-    if (left <= 0) break;
+    auto now_tp = std::chrono::steady_clock::now();
+    int left = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now_tp).count());
+    if (left <= 0) {
+      // Past the deadline, a frame still arriving may finish, while its bytes keep coming.
+      int quiet = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(now_tp - last_rx).count());
+      int cap_left = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(in_frame_cap - now_tp).count());
+      if (all || got || !splitter_.in_frame() || cap_left <= 0 || quiet >= 50) break;
+      left = std::min(50 - quiet, cap_left);
+    }
     int64_t polled_from = steady_ms();
     int n = port_->read(buf, sizeof(buf), left);
     // A wait that ran past its timeout: the process was held up mid-request,
@@ -1612,7 +1623,13 @@ bool MasterCore::transact(uint16_t dest, uint16_t cmd, const Bytes &payload, Fra
     int64_t polled = steady_ms();
     if (polled - polled_from > left + OVERRUN_SLACK_MS)
       note_pause_(static_cast<uint32_t>(polled - polled_from - left), polled);
-    if (n <= 0) break;
+    if (n < 0) break;
+    if (n == 0) {  // nothing more, unless a frame is still coming: the top decides
+      if (!all && !got && splitter_.in_frame()) continue;
+      break;
+    }
+    last_rx = std::chrono::steady_clock::now();
+    rx_total += static_cast<size_t>(n);
     if (on_rx_) {
       int64_t t0 = steady_ms();
       on_rx_(buf, static_cast<size_t>(n));
@@ -1650,6 +1667,8 @@ bool MasterCore::transact(uint16_t dest, uint16_t cmd, const Bytes &payload, Fra
   if (foreign) return another_master();
   refused_ = refused && !got;
   not_taken_ = not_taken && !got;
+  if (!got && !all && rx_total > 0 && splitter_.in_frame())
+    LOGW("bus master: request %04X timed out mid-frame (rx=%zu bytes)", cmd, rx_total);
   return got;
 }
 

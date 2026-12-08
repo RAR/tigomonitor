@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The log shows optimizers joining, and each write the bus master sends
+  one.** On the ESP32, an optimizer the TAP's table lists as waiting to
+  join is logged, and logged again once it has joined, and the config dump
+  now shows each TAP the bus master runs, with its state, version and
+  counts. The bus master on either build logs each write it sends an
+  optimizer. More detail is there at debug levels: on the Pi with
+  `--verbose`, which is Debug logging in the Home Assistant app. (#214)
+
 ### Fixed
 
 - **A node you removed came back after a reboot.** Saving the node table
@@ -58,6 +68,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the host's D-Bus, and the app wasn't given it. It now is. Nothing to do
   but update the app. Not yet tried against a CCA. (Home Assistant app,
   [#209](https://github.com/RAR/tigomonitor/discussions/209))
+- **The bus master could lose the TAP when a poll reply ran long.** A
+  reply carrying optimizers' answers can take more than 50 ms on the wire,
+  and the master stopped reading partway through it. On a tester's bench
+  it then lost the TAP every few seconds. It now keeps reading while the
+  reply is still arriving, up to 300 ms more. Not yet tried on a TAP.
+  (Pi and ESP32, #213)
 
 ## [2.5.2] - 2026-11-29
 

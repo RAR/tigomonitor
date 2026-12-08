@@ -57,7 +57,10 @@ void TigoMasterComponent::setup() {
   auto log = [](int prio, const std::string &msg) {
     if (prio <= 3) ESP_LOGE(TAG, "%s", msg.c_str());
     else if (prio == 4) ESP_LOGW(TAG, "%s", msg.c_str());
-    else ESP_LOGI(TAG, "%s", msg.c_str());
+    else if (prio <= 6) ESP_LOGI(TAG, "%s", msg.c_str());
+    else if (prio == 7) ESP_LOGD(TAG, "%s", msg.c_str());
+    else if (prio == 8) ESP_LOGV(TAG, "%s", msg.c_str());
+    else ESP_LOGVV(TAG, "%s", msg.c_str());
   };
   core_ = std::make_unique<MasterCore>(
       port_.get(), log, [this](const char *d, size_t n) { on_bytes_(d, n); }, nullptr, gateway_id_,
@@ -286,6 +289,27 @@ void TigoMasterComponent::dump_config() {
   }
   ESP_LOGCONFIG(TAG, "  Bring-up: %s, housekeeping: %s, queries: %s%s", YESNO(startup_), YESNO(housekeeping_),
                 YESNO(queries_), writes_ ? " (with the CCA's two writes)" : "");
+  if (core_) {
+    MasterStatus st = core_->status();
+    if (st.fault != Fault::none || !st.detail.empty()) {
+      ESP_LOGCONFIG(TAG, "  Fault: %s (%s)", fault_name(st.fault), st.detail.c_str());
+    }
+    for (const auto &t : st.taps) {
+      ESP_LOGCONFIG(TAG, "  TAP %04X: mac=%s state=%s key=%s nodes=%u rem=%us polls=%u timeouts=%u resyncs=%u",
+                    t.id, t.mac.empty() ? "unknown" : t.mac.c_str(), t.state.c_str(), t.key.c_str(),
+                    static_cast<unsigned>(t.discovery.node_count), static_cast<unsigned>(t.discovery.remaining_s),
+                    static_cast<unsigned>(t.polls), static_cast<unsigned>(t.timeouts),
+                    static_cast<unsigned>(t.resyncs));
+      if (!t.version.empty()) {
+        ESP_LOGCONFIG(TAG, "  TAP %04X version: %s", t.id, t.version.c_str());
+      }
+      if (queries_) {
+        ESP_LOGCONFIG(TAG, "  TAP %04X queries: reads=%u not_taken=%u writes=%u answers=%u", t.id,
+                      static_cast<unsigned>(t.sent_reads), static_cast<unsigned>(t.not_taken),
+                      static_cast<unsigned>(t.sent_writes), static_cast<unsigned>(t.answers));
+      }
+    }
+  }
 }
 
 }  // namespace tigo_master

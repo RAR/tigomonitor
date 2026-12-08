@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 
 #include <chrono>
 #include <cstdarg>
@@ -17,6 +18,9 @@ using namespace esphome::tigo_monitor;
 #define LOGE(...) log_(3, __VA_ARGS__)
 #define LOGW(...) log_(4, __VA_ARGS__)
 #define LOGI(...) log_(6, __VA_ARGS__)
+#define LOGD(...) log_(7, __VA_ARGS__)
+#define LOGV(...) log_(8, __VA_ARGS__)
+#define LOGVV(...) log_(9, __VA_ARGS__)
 using master::Bytes;
 using master::Frame;
 
@@ -2211,6 +2215,26 @@ void MasterCore::tick_(uint32_t now_ms) {
   in_flight_ = &t;
   bool ok = transact(t.id, req.cmd, req.payload, reply, req.wait_ms ? req.wait_ms : REPLY_TIMEOUT_MS);
   in_flight_ = nullptr;
+  if (req.cmd == master::CMD_TUNNEL && req.payload.size() >= 11 && req.payload[3] == master::SUB_HOUSEKEEPING) {
+    uint16_t tuid = static_cast<uint16_t>(req.payload[5] << 8 | req.payload[6]);
+    uint8_t stream = req.payload[10];
+    LOGVV("bus master: 0x0041 SetPgw stream %02X -> %04X (%s)", stream, tuid, ok ? "acked" : "no ack");
+  }
+  if (req.cmd == master::CMD_TUNNEL && req.payload.size() > 7 && req.payload[3] == 0x06) {
+    bool is_write = req.payload[7] == '#' ||
+                    (req.payload.size() > 14 && req.payload[7] == '^' &&
+                     std::memcmp(req.payload.data() + 7, "^00Smrt_", 8) == 0);
+    uint16_t tuid = static_cast<uint16_t>(req.payload[5] << 8 | req.payload[6]);
+    std::string text(reinterpret_cast<const char *>(req.payload.data() + 7), req.payload.size() - 7);
+    while (!text.empty() && (text.back() == '\r' || text.back() == '\n')) text.pop_back();
+    if (is_write) {
+      LOGI("bus master: optimizer %04X write: %s (%s)", tuid, text.c_str(),
+           ok ? "accepted by TAP" : not_taken_ ? "not taken (0x0146)" : "no ack");
+    } else {
+      LOGVV("bus master: optimizer %04X read: %s (%s)", tuid, text.c_str(),
+            ok ? "accepted by TAP" : not_taken_ ? "not taken (0x0146)" : "no ack");
+    }
+  }
   if (master::is_config_read(req.cmd, req.payload)) {
     if (!t.config_read_sent) {  // the opening's: the first of its tries
       t.cfg_tries++;
@@ -2225,7 +2249,18 @@ void MasterCore::tick_(uint32_t now_ms) {
     if (resort_job_) resort_cut_off_("another master is on the bus");
     return;
   }
-  if (t.housekeeping && !req.table_edit) t.housekeeping->on_reply(req, ok, reply);
+  if (t.housekeeping && !req.table_edit) {
+    t.housekeeping->on_reply(req, ok, reply);
+    if (ok && req.cmd == master::CMD_TUNNEL && req.payload.size() >= 7 && req.payload[3] == master::SUB_PERIOD &&
+        req.payload[5] == 0x00) {
+      master::TunnelReply tr;
+      if (master::parse_tunnel_reply(reply.payload, tr) && tr.sub == master::SUB_PERIOD_REPLY && !tr.data.empty()) {
+        int val = tr.data[0];
+        LOGV("bus master: TAP %04X report period[%u] = %d (%s)", t.id, static_cast<unsigned>(req.payload[6]), val,
+             master::period_code_text(val).c_str());
+      }
+    }
+  }
   if (resort_sources.from == 1 && resort_job_) {
     resort_job_->on_reply(t.id, req, ok, reply, now_ms);
     settle_resort_(now_ms);
@@ -2253,11 +2288,29 @@ void MasterCore::tick_(uint32_t now_ms) {
       LOGW("bus master: table: erased the TAP's table (%s)", ack < 0 ? "no ack; reading it back" : ack == 0 ? "done" : "refused");
     settle_table_job_(now_ms);
   }
-  if (req.cmd == master::CMD_SESSION && t.pv) {
-    t.pv->on_reply(req, ok, reply, now_ms);
-    sync_pv_status_(t);
+  if (req.cmd == master::CMD_SESSION) {
+    uint8_t val = req.payload.empty() ? 0 : req.payload[0];
+    uint8_t rep = (ok && !reply.payload.empty()) ? reply.payload[0] : 0xFF;
+    if (ok) {
+      LOGV("bus master: PV session 0x0B00 %02X (reply %02X)", val, rep);
+    } else {
+      LOGV("bus master: PV session 0x0B00 %02X (no ack)", val);
+    }
+    if (t.pv) {
+      t.pv->on_reply(req, ok, reply, now_ms);
+      sync_pv_status_(t);
+    }
   }
   if (ok && t.queries && req.cmd == master::CMD_POLL) {
+    if (reply.payload.size() > 2) {
+      master::for_each_poll_packet(reply.payload, [&](uint8_t type, uint16_t tuid, const uint8_t *data, size_t n) {
+        if (type == 0x07 && n > 0) {
+          std::string s(reinterpret_cast<const char *>(data), n);
+          while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' ')) s.pop_back();
+          if (!s.empty()) LOGV("bus master: 0x0149 07@%04X: %s", tuid, s.c_str());
+        }
+      });
+    }
     uint32_t before = t.queries->answers();
     t.queries->on_poll_reply(reply.payload, now_ms);
     for (const auto &a : t.queries->take_asked())

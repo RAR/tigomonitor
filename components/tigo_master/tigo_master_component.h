@@ -34,6 +34,9 @@
 #ifdef USE_BUTTON
 #include "esphome/components/button/button.h"
 #endif
+#ifdef USE_EVENT
+#include "esphome/components/event/event.h"
+#endif
 #include "esphome/core/preferences.h"
 
 #include "esphome/components/tigo_monitor/tigo_monitor.h"
@@ -129,6 +132,10 @@ class AddOptimizerButton : public button::Button {
 };
 #endif
 
+#ifdef USE_EVENT
+class OptimizerEvent : public event::Event {};
+#endif
+
 class TigoMasterComponent : public Component, public uart::UARTComponent {
  public:
   void set_bus(uart::UARTComponent *bus) { bus_ = bus; }
@@ -150,7 +157,6 @@ class TigoMasterComponent : public Component, public uart::UARTComponent {
   void set_table_writes(bool on) { table_writes_ = on; }
 #ifdef USE_TEXT_SENSOR
   void set_status_sensor(text_sensor::TextSensor *s) { status_sensor_ = s; }
-  void set_table_status_sensor(text_sensor::TextSensor *s) { table_status_sensor_ = s; }
 #endif
 #ifdef USE_BINARY_SENSOR
   void set_problem_sensor(binary_sensor::BinarySensor *s) { problem_sensor_ = s; }
@@ -181,6 +187,9 @@ class TigoMasterComponent : public Component, public uart::UARTComponent {
   void set_optimizer_input(OptimizerInputText *t) { optimizer_input_ = t; }
   std::string optimizer_input_value() const { return optimizer_input_ != nullptr ? optimizer_input_->state : ""; }
 #endif
+#ifdef USE_EVENT
+  void set_optimizer_event(OptimizerEvent *e) { optimizer_event_ = e; }
+#endif
 
   // The UART side tigo_monitor reads: what the master read off the bus.
   void write_array(const uint8_t *data, size_t len) override;
@@ -207,7 +216,8 @@ class TigoMasterComponent : public Component, public uart::UARTComponent {
   void on_listen_(const char *data, size_t n);
   void refresh_targets_();
   void publish_();
-  void publish_table_status_(const std::string &state);
+  void emit_optimizer_event_(const char *event_type);
+  static const char *classify_table_refusal_(const std::string &why);
   static bool parse_optimizer_(const std::string &mac_or_label, esphome::tigo_monitor::master::Bytes &mac,
                                std::string &why);
 
@@ -256,6 +266,12 @@ class TigoMasterComponent : public Component, public uart::UARTComponent {
 #ifdef USE_TEXT
   OptimizerInputText *optimizer_input_ = nullptr;
 #endif
+#ifdef USE_EVENT
+  OptimizerEvent *optimizer_event_ = nullptr;
+  bool add_event_emitted_ = false;
+  int64_t last_add_started_unix_ = 0;
+  std::string last_add_mac_;
+#endif
 
   // The TAPs learned while standing by, in flash, so a reboot after the
   // other master stopped still runs them all. Saved from the loop, as the
@@ -278,7 +294,6 @@ class TigoMasterComponent : public Component, public uart::UARTComponent {
 
 #ifdef USE_TEXT_SENSOR
   text_sensor::TextSensor *status_sensor_ = nullptr;
-  text_sensor::TextSensor *table_status_sensor_ = nullptr;
 #endif
 #ifdef USE_BINARY_SENSOR
   binary_sensor::BinarySensor *problem_sensor_ = nullptr;

@@ -25,7 +25,7 @@ See docs/superpowers/specs/2026-10-29-esp32-bus-master-design.md.
 import esphome.codegen as cg
 import esphome.config_validation as cv
 import esphome.final_validate as fv
-from esphome.components import binary_sensor, button, sensor, switch, text, text_sensor, uart
+from esphome.components import binary_sensor, button, event, sensor, switch, text, text_sensor, uart
 from esphome.components.uart import CONF_DATA_BITS, CONF_PARITY, CONF_STOP_BITS
 from esphome.const import (
     CONF_BAUD_RATE,
@@ -44,13 +44,14 @@ from esphome.const import (
 
 CODEOWNERS = ["@RAR"]
 DEPENDENCIES = ["uart"]
-AUTO_LOAD = ["sensor", "text_sensor", "binary_sensor", "switch", "text", "button", "tigo_monitor"]
+AUTO_LOAD = ["sensor", "text_sensor", "binary_sensor", "switch", "text", "button", "event", "tigo_monitor"]
 
 tigo_master_ns = cg.esphome_ns.namespace("tigo_master")
 TigoMasterComponent = tigo_master_ns.class_("TigoMasterComponent", cg.Component, uart.UARTComponent)
 PvOutputSwitch = tigo_master_ns.class_("PvOutputSwitch", switch.Switch)
 OptimizerInputText = tigo_master_ns.class_("OptimizerInputText", text.Text)
 AddOptimizerButton = tigo_master_ns.class_("AddOptimizerButton", button.Button)
+OptimizerEvent = tigo_master_ns.class_("OptimizerEvent", event.Event)
 tigo_monitor_ns = cg.esphome_ns.namespace("tigo_monitor")
 TigoMonitorComponent = tigo_monitor_ns.class_("TigoMonitorComponent")
 
@@ -66,7 +67,22 @@ CONF_OPTIMIZER_WRITES = "optimizer_writes"
 CONF_TABLE_WRITES = "table_writes"
 CONF_OPTIMIZER_INPUT = "optimizer_input"
 CONF_ADD_OPTIMIZER = "add_optimizer"
-CONF_TABLE_STATUS = "table_status"
+CONF_OPTIMIZER_EVENT = "optimizer_event"
+
+OPTIMIZER_EVENT_TYPES = [
+    "started",
+    "completed",
+    "failed",
+    "refused_invalid_input",
+    "refused_master_stopped",
+    "refused_standing_by",
+    "refused_table_writes_off",
+    "refused_tap_not_ready",
+    "refused_busy",
+    "refused_pv_off",
+    "refused_discovery_closed",
+    "refused",
+]
 CONF_PROBLEM = "problem"
 CONF_DISCOVERY_REMAINING = "discovery_remaining"
 CONF_TAKEOVERS = "takeovers"
@@ -142,6 +158,11 @@ CONFIG_SCHEMA = cv.All(
                 icon="mdi:plus-circle-outline",
                 entity_category=ENTITY_CATEGORY_CONFIG,
             ),
+            cv.Optional(CONF_OPTIMIZER_EVENT): event.event_schema(
+                OptimizerEvent,
+                icon="mdi:plus-circle-outline",
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+            ),
             # What tigo_monitor's check reads off the uart it is given: the bus's.
             cv.Optional(CONF_BAUD_RATE, default=38400): cv.one_of(38400, int=True),
             cv.Optional(CONF_DATA_BITS, default=8): cv.one_of(8, int=True),
@@ -149,10 +170,6 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_STOP_BITS, default=1): cv.one_of(1, int=True),
             cv.Optional(CONF_STATUS): text_sensor.text_sensor_schema(
                 icon="mdi:transit-connection-variant"
-            ),
-            cv.Optional(CONF_TABLE_STATUS): text_sensor.text_sensor_schema(
-                icon="mdi:table-edit",
-                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
             ),
             cv.Optional(CONF_PROBLEM): binary_sensor.binary_sensor_schema(device_class=DEVICE_CLASS_PROBLEM),
             cv.Optional(CONF_DISCOVERY_REMAINING): sensor.sensor_schema(
@@ -245,8 +262,6 @@ async def to_code(config):
     cg.add(var.set_table_writes(config[CONF_TABLE_WRITES]))
     if CONF_STATUS in config:
         cg.add(var.set_status_sensor(await text_sensor.new_text_sensor(config[CONF_STATUS])))
-    if CONF_TABLE_STATUS in config:
-        cg.add(var.set_table_status_sensor(await text_sensor.new_text_sensor(config[CONF_TABLE_STATUS])))
     if CONF_PROBLEM in config:
         cg.add(var.set_problem_sensor(await binary_sensor.new_binary_sensor(config[CONF_PROBLEM])))
     if CONF_DISCOVERY_REMAINING in config:
@@ -265,3 +280,6 @@ async def to_code(config):
     if CONF_ADD_OPTIMIZER in config:
         btn = await button.new_button(config[CONF_ADD_OPTIMIZER])
         cg.add(btn.set_parent(var))
+    if CONF_OPTIMIZER_EVENT in config:
+        ev = await event.new_event(config[CONF_OPTIMIZER_EVENT], event_types=OPTIMIZER_EVENT_TYPES)
+        cg.add(var.set_optimizer_event(ev))

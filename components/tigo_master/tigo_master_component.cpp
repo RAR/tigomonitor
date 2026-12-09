@@ -254,33 +254,44 @@ bool TigoMasterComponent::parse_optimizer_(const std::string &mac_or_label, tigo
   return false;
 }
 
-void TigoMasterComponent::publish_table_status_(const std::string &state) {
-#ifdef USE_TEXT_SENSOR
-  if (table_status_sensor_ == nullptr) return;
-  // Home Assistant caps entity state strings at 255 characters.
-  table_status_sensor_->publish_state(state.size() > 255 ? state.substr(0, 255) : state);
+void TigoMasterComponent::emit_optimizer_event_(const char *event_type) {
+#ifdef USE_EVENT
+  if (optimizer_event_ != nullptr) optimizer_event_->trigger(event_type);
+#else
+  (void) event_type;
 #endif
+}
+
+const char *TigoMasterComponent::classify_table_refusal_(const std::string &why) {
+  if (why.find("standing by") != std::string::npos) return "refused_standing_by";
+  if (why.find("table writes are off") != std::string::npos) return "refused_table_writes_off";
+  if (why.find("no such TAP") != std::string::npos || why.find("isn't answering") != std::string::npos)
+    return "refused_tap_not_ready";
+  if (why.find("already running") != std::string::npos || why.find("re-sort is running") != std::string::npos ||
+      why.find("waiting to be finished") != std::string::npos)
+    return "refused_busy";
+  if (why.find("PV output is held off") != std::string::npos) return "refused_pv_off";
+  if (why.find("discovery window") != std::string::npos) return "refused_discovery_closed";
+  if (why.find("MAC is 8 bytes") != std::string::npos) return "refused_invalid_input";
+  return "refused";
 }
 
 bool TigoMasterComponent::add_optimizer(const std::string &mac_or_label, uint16_t id, bool dry_run, uint16_t tap) {
   if (!core_) {
     ESP_LOGE(TAG, "table add: bus master is not running");
-    publish_table_status_(mac_or_label.empty() ? "refused: bus master is not running"
-                                               : "refused: " + mac_or_label + " (bus master is not running)");
+    emit_optimizer_event_("refused_master_stopped");
     return false;
   }
   tigo_monitor::master::Bytes mac;
   std::string why;
   if (!parse_optimizer_(mac_or_label, mac, why)) {
     ESP_LOGW(TAG, "table add refused (%s): %s", mac_or_label.c_str(), why.c_str());
-    publish_table_status_(mac_or_label.empty() ? "refused: " + why
-                                               : "refused: " + mac_or_label + " (" + why + ")");
+    emit_optimizer_event_("refused_invalid_input");
     return false;
   }
-  std::string hex = tigo_monitor::master::mac_hex(mac);
   if (id != 0 && (id < 2 || id > 0x03FF)) {
     ESP_LOGW(TAG, "table add refused (%s): id must be 0 (auto) or 0x0002..0x03FF", mac_or_label.c_str());
-    publish_table_status_("refused: " + hex + " (id must be 0 or 0x0002..0x03FF)");
+    emit_optimizer_event_("refused_invalid_input");
     return false;
   }
   std::set<uint16_t> avoid;
@@ -289,13 +300,13 @@ bool TigoMasterComponent::add_optimizer(const std::string &mac_or_label, uint16_
       avoid.insert(static_cast<uint16_t>(strtoul(d.addr.c_str(), nullptr, 16) & 0x7FFF));
   }
   if (!core_->request_table_add(mac, id, dry_run, why, tap, avoid)) {
-    ESP_LOGW(TAG, "table add refused (%s): %s", hex.c_str(), why.c_str());
-    publish_table_status_("refused: " + hex + " (" + why + ")");
+    ESP_LOGW(TAG, "table add refused (%s): %s", tigo_monitor::master::mac_hex(mac).c_str(), why.c_str());
+    emit_optimizer_event_(classify_table_refusal_(why));
     return false;
   }
-  ESP_LOGI(TAG, "table add started: %s (%s)%s", hex.c_str(), tigo_monitor::master::label_of(mac).c_str(),
-           dry_run ? " [dry run]" : "");
-  publish_table_status_("added: " + hex + (dry_run ? " [dry run]" : ""));
+  ESP_LOGI(TAG, "table add started: %s (%s)%s", tigo_monitor::master::mac_hex(mac).c_str(),
+           tigo_monitor::master::label_of(mac).c_str(), dry_run ? " [dry run]" : "");
+  emit_optimizer_event_("started");
   return true;
 }
 
@@ -334,6 +345,22 @@ void TigoMasterComponent::publish_() {
 #endif
 #ifdef USE_SWITCH
   if (pv_switch_ != nullptr && pv_switch_->state != !m.pv.off) pv_switch_->publish_state(!m.pv.off);
+#endif
+#ifdef USE_EVENT
+  if (optimizer_event_ != nullptr) {
+    if (m.table_edit.kind == "add" && m.table_edit.finished) {
+      bool same_job = add_event_emitted_ && m.table_edit.started_unix == last_add_started_unix_ &&
+                      m.table_edit.mac == last_add_mac_;
+      if (!same_job) {
+        add_event_emitted_ = true;
+        last_add_started_unix_ = m.table_edit.started_unix;
+        last_add_mac_ = m.table_edit.mac;
+        optimizer_event_->trigger(m.table_edit.ok ? "completed" : "failed");
+      }
+    } else {
+      add_event_emitted_ = false;
+    }
+  }
 #endif
 }
 

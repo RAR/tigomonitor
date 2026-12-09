@@ -224,9 +224,7 @@ void PvOutputSwitch::write_state(bool on) {
 #ifdef USE_BUTTON
 void AddOptimizerButton::press_action() {
   if (parent_ == nullptr) return;
-  if (parent_->add_optimizer(parent_->optimizer_input_value())) {
-    parent_->clear_optimizer_input();
-  }
+  parent_->add_optimizer(parent_->optimizer_input_value());
 }
 #endif
 

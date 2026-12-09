@@ -186,6 +186,9 @@ class TigoMasterComponent : public Component, public uart::UARTComponent {
 #ifdef USE_TEXT
   void set_optimizer_input(OptimizerInputText *t) { optimizer_input_ = t; }
   std::string optimizer_input_value() const { return optimizer_input_ != nullptr ? optimizer_input_->state : ""; }
+  void clear_optimizer_input() {
+    if (optimizer_input_ != nullptr) optimizer_input_->publish_state("");
+  }
 #endif
 #ifdef USE_EVENT
   void set_optimizer_event(OptimizerEvent *e) { optimizer_event_ = e; }

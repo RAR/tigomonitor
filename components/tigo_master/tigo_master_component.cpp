@@ -104,6 +104,9 @@ void TigoMasterComponent::setup() {
   core_->open();
   // Core 1: Wi-Fi and the network stack live on core 0. Above the ESPHome
   // loop task (priority 1), so publishing never delays a reply.
+#ifdef USE_TEXT
+  if (optimizer_input_ != nullptr) optimizer_input_->publish_state("");
+#endif
   if (xTaskCreatePinnedToCore(task_, "tigo_master", 8192, this, 5, &task_handle_, 1) != pdPASS) {
     ESP_LOGE(TAG, "could not start the bus master task");
     mark_failed();
@@ -221,7 +224,9 @@ void PvOutputSwitch::write_state(bool on) {
 #ifdef USE_BUTTON
 void AddOptimizerButton::press_action() {
   if (parent_ == nullptr) return;
-  parent_->add_optimizer(parent_->optimizer_input_value());
+  if (parent_->add_optimizer(parent_->optimizer_input_value())) {
+    parent_->clear_optimizer_input();
+  }
 }
 #endif
 

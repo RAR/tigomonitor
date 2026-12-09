@@ -112,19 +112,37 @@ def _network_key(value):
         raw = bytes.fromhex(s)
     except ValueError as err:
         raise cv.Invalid("a network key must be 32 hex digits") from err
-    if any(b in (0x00, 0xFF) for b in raw):
-        raise cv.Invalid("a network key cannot contain 0x00 or 0xFF bytes")
+    if all(b == 0 for b in raw):
+        raise cv.Invalid("a network key cannot be all-zero")
     return list(raw)
 
 
-INITIALIZE_TAP_SCHEMA = cv.Schema(
-    {
-        cv.Optional(CONF_CHANNEL): cv.int_range(min=11, max=26),
-        cv.Optional(CONF_PAN): _pan_id,
-        cv.Optional(CONF_KEY): _network_key,
-        cv.Optional(CONF_PROFILE): cv.one_of(40, 75, 120, 300, int=True),
-        cv.Optional(CONF_REPORT_PERIOD): cv.int_range(min=1, max=11),
-    }
+_PROFILE_MIN_PERIOD = {40: 2, 75: 3, 120: 4, 300: 8}
+
+
+def _validate_initialize_tap_period(config):
+    profile = config.get(CONF_PROFILE)
+    period = config.get(CONF_REPORT_PERIOD)
+    if profile is not None and period is not None:
+        min_period = _PROFILE_MIN_PERIOD[profile]
+        if period < min_period:
+            raise cv.Invalid(
+                f"report_period {period} is shorter than profile {profile}'s map period ({min_period})"
+            )
+    return config
+
+
+INITIALIZE_TAP_SCHEMA = cv.All(
+    cv.Schema(
+        {
+            cv.Optional(CONF_CHANNEL): cv.int_range(min=11, max=26),
+            cv.Optional(CONF_PAN): _pan_id,
+            cv.Optional(CONF_KEY): _network_key,
+            cv.Optional(CONF_PROFILE): cv.one_of(40, 75, 120, 300, int=True),
+            cv.Optional(CONF_REPORT_PERIOD): cv.int_range(min=1, max=11),
+        }
+    ),
+    _validate_initialize_tap_period,
 )
 
 

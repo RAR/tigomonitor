@@ -645,6 +645,7 @@ void MasterCore::start_table_job_(std::unique_ptr<master::TableJob> job, uint16_
   table_job_pending_ = std::move(job);
   table_tap_pending_ = tap;
   table_job_running_ = true;
+  table_job_is_init_pending_ = false;
 }
 
 bool MasterCore::request_table_add(const master::Bytes &mac, uint16_t id, bool dry_run, std::string &why, uint16_t tap,
@@ -1080,28 +1081,36 @@ void MasterCore::settle_table_job_(uint32_t now_ms) {
     // every TAP the others' networks again.
     if (table_job_->ok() && !table_job_->dry_run() && std::string(table_job_->kind()) == "provision") {
       auto *pj = static_cast<master::ProvisionJob *>(table_job_.get());
-      {
-        std::lock_guard<std::mutex> lock(mu_);
-        tap->radio = pj->block();
-        tap->st.init_result = table_job_->message();
+      if (table_job_is_init_) {
+        {
+          std::lock_guard<std::mutex> lock(mu_);
+          tap->radio = pj->block();
+          tap->init_provisioned = true;
+          tap->st.init_result = table_job_->message();
+        }
+        sync_key_words_();
+        if (pj->reset()) {
+          drop_housekeeping_(*tap);
+          tap->period_0 = tap->period_1 = -1;
+          tap->st.period_0 = tap->st.period_1 = -1;
+          tap->period_checked = false;
+        }
       }
-      sync_key_words_();
       known_networks_due_();
-      if (pj->reset()) {
-        drop_housekeeping_(*tap);
-        tap->period_0 = tap->period_1 = -1;
-        tap->st.period_0 = tap->st.period_1 = -1;
-        tap->period_checked = false;
-      }
     } else if (!table_job_->ok() && std::string(table_job_->kind()) == "provision") {
-      std::lock_guard<std::mutex> lock(mu_);
-      tap->st.init_result = "failed: " + table_job_->message();
+      if (table_job_is_init_) {
+        std::lock_guard<std::mutex> lock(mu_);
+        tap->st.init_result = "failed: " + table_job_->message();
+      }
     } else if (table_job_->ok() && !table_job_->dry_run() && std::string(table_job_->kind()) == "period") {
-      auto *per = static_cast<master::PeriodJob *>(table_job_.get());
-      std::lock_guard<std::mutex> lock(mu_);
-      tap->period_0 = tap->period_1 = per->code();
-      tap->st.period_0 = tap->st.period_1 = per->code();
+      if (table_job_is_init_) {
+        auto *per = static_cast<master::PeriodJob *>(table_job_.get());
+        std::lock_guard<std::mutex> lock(mu_);
+        tap->period_0 = tap->period_1 = per->code();
+        tap->st.period_0 = tap->st.period_1 = per->code();
+      }
     }
+    table_job_is_init_ = false;
     table_job_.reset();
     return;
   }
@@ -1293,8 +1302,8 @@ void MasterCore::take_config_reply_(Tap &t, const Frame &reply) {
 
 void MasterCore::maybe_initialize_tap_(Tap &t) {
   if (!initialize_tap_.enabled || t.init_checked || !t.radio) return;
-  t.init_checked = true;
-  if (several_() || !status().extra_taps.empty()) {
+  if (several_() || has_extra_taps_()) {
+    t.init_checked = true;
     if (!init_multi_tap_logged_) {
       init_multi_tap_logged_ = true;
       LOGE("bus master: initialize_tap: multiple TAPs detected on the bus; multiple TAPs are not supported, skipping initialization");
@@ -1305,12 +1314,15 @@ void MasterCore::maybe_initialize_tap_(Tap &t) {
   }
   bool factory = is_factory_radio_(*t.radio);
   if (!factory) {
+    t.init_checked = true;
     LOGI("bus master: initialize_tap: TAP %04X is already initialized (channel %u); bypassing", t.id,
          static_cast<unsigned>(t.radio->channel));
     std::lock_guard<std::mutex> lock(mu_);
     t.st.init_result = "bypassed (channel " + std::to_string(t.radio->channel) + ")";
     return;
   }
+  if (t.mac.empty() && !t.init_mac_asked) return;  // tick_() will fetch GET_MAC_NOW once and re-call
+  t.init_checked = true;
   if (t.mac.size() != 8) {
     LOGE("bus master: initialize_tap: TAP %04X is on factory radio settings, but its MAC is unknown; skipping initialization",
          t.id);
@@ -1342,7 +1354,8 @@ void MasterCore::maybe_initialize_tap_(Tap &t) {
     LOGW("bus master: initialize_tap: TAP %04X is on factory radio settings (channel %u); provisioning %s", t.id,
          static_cast<unsigned>(t.radio->channel), block.describe().c_str());
     t.st.init_result = "initializing: " + block.describe();
-    start_table_job_(std::make_unique<master::ProvisionJob>(t.mac, block, /*reset=*/true, /*dry_run=*/false), t.id);
+    start_table_job_(std::make_unique<master::ProvisionJob>(t.mac, block, /*reset=*/false, /*dry_run=*/false), t.id);
+    table_job_is_init_pending_ = true;
   }
 }
 
@@ -1350,12 +1363,26 @@ void MasterCore::maybe_initialize_period_(Tap &t) {
   if (!initialize_tap_.enabled || t.period_checked || !t.init_checked) return;
   if (!housekeeping_on_ && initialize_tap_.report_period == 0) return;
   if (t.lost || t.timeouts_in_a_row > 0 || t.st.polls == 0) return;
-  if (several_() || !status().extra_taps.empty() || t.mac.size() != 8) return;
+  if (several_() || has_extra_taps_()) return;
+  if (initialize_tap_.report_period == 0 && !t.radio) return;
+  uint8_t map_code = t.radio ? master::map_period_code(t.radio->map) : 0;
+  uint8_t want = initialize_tap_.report_period;
+  if (want == 0) {
+    if (map_code == 0) {
+      t.period_checked = true;
+      return;
+    }
+    want = map_code;
+  } else if (map_code > 0 && want < map_code) {
+    LOGE("bus master: initialize_tap: TAP %04X report_period %s is shorter than map period %s; refusing to write",
+         t.id, master::period_code_text(want).c_str(), master::period_code_text(map_code).c_str());
+    t.period_checked = true;
+    return;
+  }
   std::lock_guard<std::mutex> lock(mu_);
   if (table_job_running_ || table_job_ || table_job_pending_) return;
   t.period_checked = true;
-  bool only_if_unset = (initialize_tap_.report_period == 0);
-  uint8_t want = initialize_tap_.report_period ? initialize_tap_.report_period : 3;
+  bool only_if_unset = (initialize_tap_.report_period == 0) || !t.init_provisioned;
   // If we already heard both period settings and they match, skip starting PeriodJob.
   if (t.period_0 >= 0 && t.period_1 >= 0) {
     bool unset = (t.period_0 == 0 || t.period_1 == 0);
@@ -1368,6 +1395,7 @@ void MasterCore::maybe_initialize_period_(Tap &t) {
   LOGW("bus master: initialize_tap: checking/setting TAP %04X report period to %s", t.id,
        master::period_code_text(want).c_str());
   start_table_job_(std::make_unique<master::PeriodJob>(t.mac, want, /*dry_run=*/false, only_if_unset), t.id);
+  table_job_is_init_pending_ = true;
 }
 
 // The opening asks each TAP for its settings once; one that didn't answer
@@ -1567,6 +1595,8 @@ void MasterCore::close() {
   port_->close();
   std::lock_guard<std::mutex> lock(mu_);
   status_.active = false;
+  table_job_is_init_pending_ = false;
+  table_job_is_init_ = false;
 }
 
 std::map<uint16_t, master::Queries::Setup> MasterCore::setups() const {
@@ -2078,13 +2108,14 @@ void MasterCore::tick_(uint32_t now_ms) {
   Tap *tp = next_tap_(now_ms);
   if (!tp) return;
   Tap &t = *tp;
-  if (initialize_tap_.enabled && (several_() || !status().extra_taps.empty()) && !init_multi_tap_logged_) {
+  if (initialize_tap_.enabled && !init_multi_tap_logged_ && !t.init_checked &&
+      (several_() || has_extra_taps_())) {
     init_multi_tap_logged_ = true;
     for (auto &x : taps_) x->init_checked = true;
     LOGE("bus master: initialize_tap: multiple TAPs detected on the bus; multiple TAPs are not supported, skipping initialization");
   }
-  if (initialize_tap_.enabled && !several_() && status().extra_taps.empty() && t.mac.empty() && !t.init_mac_asked &&
-      !t.lost) {
+  if (initialize_tap_.enabled && !t.init_checked && t.radio && is_factory_radio_(*t.radio) &&
+      t.mac.empty() && !t.init_mac_asked && !t.lost && !several_() && !has_extra_taps_()) {
     t.init_mac_asked = true;
     if (master::may_send(master::CMD_GET_MAC_NOW, {}, bench_, /*startup=*/true)) {
       Frame r;
@@ -2093,8 +2124,10 @@ void MasterCore::tick_(uint32_t now_ms) {
         t.mac.assign(r.payload.begin(), r.payload.begin() + 8);
         t.st.mac = master::mac_hex(t.mac);
       }
+      maybe_initialize_tap_(t);
       return;
     }
+    maybe_initialize_tap_(t);
   }
   if (!t.version_asked && !t.lost) {
     // A TAP just re-addressed gets the CCA's bring-up, which asks it anyway.
@@ -2201,6 +2234,8 @@ void MasterCore::tick_(uint32_t now_ms) {
     if (table_job_pending_ && !table_job_) {
       table_job_ = std::move(table_job_pending_);
       table_tap_ = table_tap_pending_;
+      table_job_is_init_ = table_job_is_init_pending_;
+      table_job_is_init_pending_ = false;
       for (auto &x : taps_) x->join_watch.pause();  // their reads would straddle the change
       bool add = std::string(table_job_->kind()) == "add";
       std::string kind = table_job_->kind();
@@ -2333,7 +2368,7 @@ void MasterCore::tick_(uint32_t now_ms) {
   // its reads go with neither switch on, as other checks do.
   bool provision_ok =
       req.provision &&
-      (bench_ || table_writes_on_ || initialize_tap_.enabled || (job_here && table_job_ && table_job_->dry_run()));
+      (bench_ || table_writes_on_ || (job_here && (table_job_is_init_ || (table_job_ && table_job_->dry_run()))));
   // A re-sort's PV off is allowed inside its bracket (resort.h), which
   // always ends with PV on to every TAP.
   if (!master::may_send(req.cmd, req.payload, bench_, bring_up, writes_on_, (t.pv && t.pv->off()) || req.resort,

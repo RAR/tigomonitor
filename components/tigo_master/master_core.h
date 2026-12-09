@@ -548,6 +548,7 @@ class MasterCore {
     bool config_read_sent = false;    // once a master lifetime, not at each takeover
     bool init_mac_asked = false;      // GET_MAC_NOW asked once for initialize_tap when startup is off
     bool init_checked = false;        // initialize_tap evaluated this start/recovery
+    bool init_provisioned = false;    // provisioned by initialize_tap
     int period_0 = -1, period_1 = -1; // last 0x22 00 00 / 00 01 report period codes (-1: unread)
     bool period_checked = false;      // report_period evaluated this start/recovery
     // Its radio settings from its last GatewayCfg read, whoever asked: kept
@@ -629,6 +630,10 @@ class MasterCore {
   bool read_tap_config_ = false;
   InitializeTapConfig initialize_tap_;
   bool init_multi_tap_logged_ = false;
+  bool has_extra_taps_() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return !status_.extra_taps.empty();
+  }
   bool known_networks_ = false;
   // With one TAP there's no key to share and no one to tell: no read added.
   bool reads_config_() const {
@@ -683,6 +688,8 @@ class MasterCore {
   uint16_t table_tap_ = 0;          // the TAP table_job_ runs on
   uint16_t table_tap_pending_ = 0;  // under mu_: and table_job_pending_'s
   bool table_job_running_ = false;  // under mu_: pending or table_job_
+  bool table_job_is_init_pending_ = false;  // under mu_: table_job_pending_ was queued by initialize_tap
+  bool table_job_is_init_ = false;          // table_job_ was queued by initialize_tap
   TableSaved table_saved_;
   // A removal cut off between its erase and its write back (the TAP
   // restarted): what stays, tried again once the TAP has answered for

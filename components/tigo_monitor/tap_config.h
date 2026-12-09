@@ -715,6 +715,19 @@ inline std::string period_code_text(int code) {
   int hs = period_code_hyperslots(code);
   return hs ? std::to_string(hs / 200) + " s" : "code " + std::to_string(code);
 }
+// The CCA's period code (1..11) for a slot count, or 0 if invalid/out of range.
+inline uint8_t period_code_for_slots(int slots) {
+  if (slots <= 0 || slots == 0xFFFF) return 0;
+  int hs = period_hyperslots(slots);
+  if (!hs) return 0;
+  for (int code = 1; code <= 11; code++)
+    if (period_code_hyperslots(code) == hs) return static_cast<uint8_t>(code);
+  return 0;
+}
+// The CCA's period code (1..11) for a mesh map, or 0 if invalid/out of range.
+inline uint8_t map_period_code(const std::array<uint8_t, 10> &m) {
+  return period_code_for_slots(map_period_slots(m));
+}
 
 // Setting one TAP's report period: read both settings, write each that
 // differs from the code asked for, and read both back. Marked provision,

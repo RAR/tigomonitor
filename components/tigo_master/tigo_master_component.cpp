@@ -102,11 +102,11 @@ void TigoMasterComponent::setup() {
         },
         /*guessed=*/taps.empty());
   core_->open();
-  // Core 1: Wi-Fi and the network stack live on core 0. Above the ESPHome
-  // loop task (priority 1), so publishing never delays a reply.
 #ifdef USE_TEXT
   if (optimizer_input_ != nullptr) optimizer_input_->publish_state("");
 #endif
+  // Core 1: Wi-Fi and the network stack live on core 0. Above the ESPHome
+  // loop task (priority 1), so publishing never delays a reply.
   if (xTaskCreatePinnedToCore(task_, "tigo_master", 8192, this, 5, &task_handle_, 1) != pdPASS) {
     ESP_LOGE(TAG, "could not start the bus master task");
     mark_failed();
@@ -265,20 +265,6 @@ void TigoMasterComponent::emit_optimizer_event_(const char *event_type) {
 #endif
 }
 
-const char *TigoMasterComponent::classify_table_refusal_(const std::string &why) {
-  if (why.find("standing by") != std::string::npos) return "refused_standing_by";
-  if (why.find("table writes are off") != std::string::npos) return "refused_table_writes_off";
-  if (why.find("no such TAP") != std::string::npos || why.find("isn't answering") != std::string::npos)
-    return "refused_tap_not_ready";
-  if (why.find("already running") != std::string::npos || why.find("re-sort is running") != std::string::npos ||
-      why.find("waiting to be finished") != std::string::npos)
-    return "refused_busy";
-  if (why.find("PV output is held off") != std::string::npos) return "refused_pv_off";
-  if (why.find("discovery window") != std::string::npos) return "refused_discovery_closed";
-  if (why.find("MAC is 8 bytes") != std::string::npos) return "refused_invalid_input";
-  return "refused";
-}
-
 bool TigoMasterComponent::add_optimizer(const std::string &mac_or_label, uint16_t id, bool dry_run, uint16_t tap) {
   if (!core_) {
     ESP_LOGE(TAG, "table add: bus master is not running");
@@ -304,7 +290,7 @@ bool TigoMasterComponent::add_optimizer(const std::string &mac_or_label, uint16_
   }
   if (!core_->request_table_add(mac, id, dry_run, why, tap, avoid)) {
     ESP_LOGW(TAG, "table add refused (%s): %s", tigo_monitor::master::mac_hex(mac).c_str(), why.c_str());
-    emit_optimizer_event_(classify_table_refusal_(why));
+    emit_optimizer_event_(classify_table_refusal(why));
     return false;
   }
   ESP_LOGI(TAG, "table add started: %s (%s)%s", tigo_monitor::master::mac_hex(mac).c_str(),

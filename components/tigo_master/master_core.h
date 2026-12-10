@@ -54,6 +54,8 @@ enum class Standby { off, standing_by, taking_over, active };
 const char *phase_name(Phase p);
 const char *fault_name(Fault f);
 const char *standby_name(Standby s);
+// Maps a MasterCore table-operation refusal reason to a short event key.
+const char *classify_table_refusal(const std::string &why);
 
 // The PV switch's state (tigo_master.h's PvSwitch): what the owner asked for,
 // or, heard, what another master last told the TAP. Saved by the caller, and

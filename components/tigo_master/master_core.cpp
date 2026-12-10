@@ -665,6 +665,20 @@ bool MasterCore::request_table_add(const master::Bytes &mac, uint16_t id, bool d
   return true;
 }
 
+const char *classify_table_refusal(const std::string &why) {
+  if (why.find("standing by") != std::string::npos) return "refused_standing_by";
+  if (why.find("table writes are off") != std::string::npos) return "refused_table_writes_off";
+  if (why.find("no such TAP") != std::string::npos || why.find("isn't answering") != std::string::npos)
+    return "refused_tap_not_ready";
+  if (why.find("already running") != std::string::npos || why.find("re-sort is running") != std::string::npos ||
+      why.find("waiting to be finished") != std::string::npos)
+    return "refused_busy";
+  if (why.find("PV output is held off") != std::string::npos) return "refused_pv_off";
+  if (why.find("discovery window") != std::string::npos) return "refused_discovery_closed";
+  if (why.find("MAC is 8 bytes") != std::string::npos) return "refused_invalid_input";
+  return "refused";
+}
+
 bool MasterCore::request_provision(const master::Bytes &tap_mac, const master::RadioBlock &block, bool reset,
                                    bool dry_run, std::string &why) {
   std::lock_guard<std::mutex> lock(mu_);

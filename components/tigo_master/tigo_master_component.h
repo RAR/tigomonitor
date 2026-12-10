@@ -217,7 +217,6 @@ class TigoMasterComponent : public Component, public uart::UARTComponent {
   void refresh_targets_();
   void publish_();
   void emit_optimizer_event_(const char *event_type);
-  static const char *classify_table_refusal_(const std::string &why);
   static bool parse_optimizer_(const std::string &mac_or_label, esphome::tigo_monitor::master::Bytes &mac,
                                std::string &why);
 

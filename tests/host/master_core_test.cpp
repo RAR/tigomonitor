@@ -3326,6 +3326,67 @@ static void test_transact_long_reply_grace() {
   }
 }
 
+static void test_classify_table_refusal_matches_real_refusals() {
+  std::string why;
+
+  // Standing by.
+  {
+    TableTap tap;
+    MasterCore core(&tap.port, [](int, const std::string &) {}, nullptr, nullptr, GW, false, false);
+    core.set_standby(8, nullptr, nullptr);
+    CHECK(core.open());
+    CHECK(!core.request_table_add(NEW_MAC, 0, false, why));
+    CHECK(std::string(classify_table_refusal(why)) == "refused_standing_by");
+    core.close();
+  }
+
+  // Table writes off, PV off, discovery window closed, unknown TAP, bad MAC, busy.
+  {
+    TableTap tap;
+    MasterCore core(&tap.port, [](int, const std::string &) {}, nullptr, nullptr, GW, false, false);
+    CHECK(core.open());
+
+    CHECK(!core.request_table_add(NEW_MAC, 0, false, why));
+    CHECK(std::string(classify_table_refusal(why)) == "refused_table_writes_off");
+
+    core.set_table_writes(true);
+    CHECK(!core.request_table_add(NEW_MAC, 0, false, why, 0x1209));
+    CHECK(std::string(classify_table_refusal(why)) == "refused_tap_not_ready");
+
+    core.set_pv({true, false, 0}, nullptr);
+    CHECK(!core.request_table_add(NEW_MAC, 0, false, why));
+    CHECK(std::string(classify_table_refusal(why)) == "refused_pv_off");
+
+    core.set_pv({false, false, 0}, nullptr);
+    CHECK(core.request_discovery(false));
+    CHECK(!core.request_table_add(NEW_MAC, 0, false, why));
+    CHECK(std::string(classify_table_refusal(why)) == "refused_discovery_closed");
+
+    CHECK(core.request_discovery(true));
+    CHECK(!core.request_table_add({0x04, 0xC0}, 0, false, why));
+    CHECK(std::string(classify_table_refusal(why)) == "refused_invalid_input");
+
+    CHECK(core.request_table_add(NEW_MAC, 0, false, why));
+    CHECK(!core.request_table_add(NEW_MAC, 0, false, why));
+    CHECK(std::string(classify_table_refusal(why)) == "refused_busy");
+    core.close();
+  }
+
+  // TAP not answering (not in "running" state).
+  {
+    MultiTap bus;
+    bus.taps = {{0x1201, 1, true}, {0x1202, 2, false}};
+    MasterCore core(&bus.port, [](int, const std::string &) {}, nullptr, nullptr, GW, false, false);
+    core.set_taps({{0x1201, {}}, {0x1202, {}}});
+    core.set_table_writes(true);
+    CHECK(core.open());
+    run_for(core, 0, 3000);
+    CHECK(!core.request_table_add(NEW_MAC, 0, false, why, 0x1202));
+    CHECK(std::string(classify_table_refusal(why)) == "refused_tap_not_ready");
+    core.close();
+  }
+}
+
 int main() {
   test_transact_long_reply_grace();
   test_transact_stalled_frame_costs_no_grace();
@@ -3428,6 +3489,7 @@ int main() {
   test_a_broadcast_is_a_master_heard();
   test_a_stopped_master_refuses_pv();
   test_a_pv_request_clears_the_last_confirmation();
+  test_classify_table_refusal_matches_real_refusals();
   if (failures) {
     std::printf("%d failed\n", failures);
     return 1;

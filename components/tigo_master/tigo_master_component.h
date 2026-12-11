@@ -178,7 +178,7 @@ class TigoMasterComponent : public Component, public uart::UARTComponent {
   MasterStatus status() const { return core_ ? core_->status() : MasterStatus{}; }
   // The owner's PV off or on; false while standing by.
   bool request_pv(bool off) { return core_ && core_->request_pv(off); }
-  // Add an optimizer by printed label (e.g. "4-9A57A2L") or 16-hex MAC.
+  // Add an optimizer by printed label (e.g. "4-123456T") or 16-hex MAC.
   bool add_optimizer(const std::string &mac_or_label, uint16_t id = 0, bool dry_run = false, uint16_t tap = 0);
 #ifdef USE_SWITCH
   void set_pv_switch(PvOutputSwitch *s) { pv_switch_ = s; }
@@ -270,6 +270,9 @@ class TigoMasterComponent : public Component, public uart::UARTComponent {
   bool add_event_emitted_ = false;
   int64_t last_add_started_unix_ = 0;
   std::string last_add_mac_;
+  std::string pending_join_mac_;
+  int64_t pending_join_since_unix_ = 0;
+  int64_t last_join_at_unix_ = -1;
 #endif
 
   // The TAPs learned while standing by, in flash, so a reboot after the

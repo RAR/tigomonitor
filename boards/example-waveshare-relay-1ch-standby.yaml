@@ -136,7 +136,7 @@ tigo_master:
   longest_pause:
     name: "Bus master longest pause"
   # Optional Home Assistant entities to add optimizers from the UI.
-  # Accepts a printed Tigo label (e.g. "4-9A57A2L") or a 16-hex MAC ("04C05B...").
+  # Accepts a printed Tigo label (e.g. "4-123456T") or a 16-hex MAC ("04C05B...").
   # optimizer_input:
   #   name: "Optimizer MAC or label"
   # add_optimizer:

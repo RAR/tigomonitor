@@ -71,7 +71,9 @@ CONF_OPTIMIZER_EVENT = "optimizer_event"
 
 OPTIMIZER_EVENT_TYPES = [
     "started",
-    "completed",
+    "listed",
+    "joined",
+    "not_joined",
     "failed",
     "refused_invalid_input",
     "refused_master_stopped",

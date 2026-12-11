@@ -235,7 +235,7 @@ bool TigoMasterComponent::parse_optimizer_(const std::string &mac_or_label, tigo
   for (char c : mac_or_label)
     if (c != ' ' && c != '\t' && c != '\r' && c != '\n') trimmed += c;
   if (trimmed.empty()) {
-    why = "give an optimizer's printed label (e.g. 4-9A57A2L) or 16-hex MAC";
+    why = "give an optimizer's printed label (e.g. 4-123456T) or 16-hex MAC";
     return false;
   }
   if (trimmed.find('-') != std::string::npos) {
@@ -253,7 +253,7 @@ bool TigoMasterComponent::parse_optimizer_(const std::string &mac_or_label, tigo
     why = "not a Tigo optimizer MAC (must start with 04C05B)";
     return false;
   }
-  why = "give an optimizer's printed label (e.g. 4-9A57A2L) or 16-hex MAC";
+  why = "give an optimizer's printed label (e.g. 4-123456T) or 16-hex MAC";
   return false;
 }
 
@@ -344,10 +344,28 @@ void TigoMasterComponent::publish_() {
         add_event_emitted_ = true;
         last_add_started_unix_ = m.table_edit.started_unix;
         last_add_mac_ = m.table_edit.mac;
-        optimizer_event_->trigger(m.table_edit.ok ? "completed" : "failed");
+        if (m.table_edit.ok) {
+          pending_join_mac_ = m.table_edit.mac;
+          pending_join_since_unix_ = m.table_edit.started_unix;
+          optimizer_event_->trigger("listed");
+        } else {
+          pending_join_mac_.clear();
+          optimizer_event_->trigger("failed");
+        }
       }
     } else {
       add_event_emitted_ = false;
+    }
+    if (!pending_join_mac_.empty()) {
+      for (auto it = m.table_joins.rbegin(); it != m.table_joins.rend(); ++it) {
+        if (it->mac == pending_join_mac_ && it->at_unix >= pending_join_since_unix_ &&
+            it->at_unix > last_join_at_unix_) {
+          last_join_at_unix_ = it->at_unix;
+          pending_join_mac_.clear();
+          optimizer_event_->trigger(it->joined ? "joined" : "not_joined");
+          break;
+        }
+      }
     }
   }
 #endif

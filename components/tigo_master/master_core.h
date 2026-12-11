@@ -391,7 +391,7 @@ class MasterCore {
     uint16_t channel = 0;  // 0: auto (channel_for({}))
     uint16_t pan = 0;      // 0: auto (pan_for(tap_mac, {}))
     int profile = 0;       // 0: auto-size / keep valid TAP profile; or 40, 75, 120, 300
-    uint8_t report_period = 0;  // 0: auto-fix unset (0) to 3 (3 s); 1..11: enforce code
+    uint8_t report_period = 0;  // 0: derive from TAP map; 1..11: enforce code
     std::array<uint8_t, 16> key{};
     bool has_key = false;  // false: draw random key (no 0x00 or 0xFF bytes)
   };

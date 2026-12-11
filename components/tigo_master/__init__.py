@@ -153,7 +153,9 @@ def _initialize_tap(value):
         return INITIALIZE_TAP_SCHEMA({})
     if isinstance(value, dict):
         return INITIALIZE_TAP_SCHEMA(value)
-    raise cv.Invalid("initialize_tap must be true, false, or a mapping of radio settings (channel, pan, key, profile)")
+    raise cv.Invalid(
+        "initialize_tap must be true, false, or a mapping of radio settings (channel, pan, key, profile, report_period)"
+    )
 
 
 def _initialize_tap_single_tap(config):

@@ -1382,7 +1382,7 @@ void MasterCore::maybe_initialize_period_(Tap &t) {
   std::lock_guard<std::mutex> lock(mu_);
   if (table_job_running_ || table_job_ || table_job_pending_) return;
   t.period_checked = true;
-  bool only_if_unset = (initialize_tap_.report_period == 0) || !t.init_provisioned;
+  bool only_if_unset = !t.init_provisioned;
   // If we already heard both period settings and they match, skip starting PeriodJob.
   if (t.period_0 >= 0 && t.period_1 >= 0) {
     bool unset = (t.period_0 == 0 || t.period_1 == 0);

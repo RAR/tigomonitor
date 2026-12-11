@@ -3210,6 +3210,24 @@ static void test_initialize_tap_explicit_period_only_sets_zero_on_bypassed_tap()
   core.close();
 }
 
+static void test_initialize_tap_auto_period_overwrites_provisioned_tap() {
+  MultiTap bus;
+  bus.taps = {{0x1201, 1}};
+  bus.at(0x1201)->period[0] = 3;
+  bus.at(0x1201)->period[1] = 3;
+  give_radio(bus, 0x1201, factory_radio());
+  MasterCore core(&bus.port, nullptr, nullptr, nullptr, 0x1201, false, /*startup=*/false, /*housekeeping=*/true);
+  MasterCore::InitializeTapConfig cfg;
+  cfg.enabled = true;
+  cfg.profile = 300;
+  core.set_initialize_tap(cfg);
+  CHECK(core.open());
+  run_for(core, 0, 20000, 50);
+  CHECK(bus.at(0x1201)->period[0] == 8);
+  CHECK(bus.at(0x1201)->period[1] == 8);
+  core.close();
+}
+
 static void test_initialize_tap_non_factory_skips_get_mac_now() {
   MultiTap bus;
   bus.taps = {{0x1201, 1}};
@@ -3761,6 +3779,7 @@ int main() {
   test_initialize_tap_auto_period_matches_map();
   test_initialize_tap_refuses_short_explicit_period();
   test_initialize_tap_explicit_period_only_sets_zero_on_bypassed_tap();
+  test_initialize_tap_auto_period_overwrites_provisioned_tap();
   test_initialize_tap_non_factory_skips_get_mac_now();
   test_initialize_tap_isolates_pi_provision();
   if (failures) {

@@ -608,6 +608,7 @@ class ProvisionJob : public TableJob {
     return "";
   }
   const RadioBlock &block() const { return block_; }
+  bool reset() const { return reset_; }
   // What the TAP ran before, for the log: never shown with its key.
   bool had_before() const { return had_before_; }
   const RadioBlock &before() const { return before_block_; }
@@ -714,6 +715,19 @@ inline std::string period_code_text(int code) {
   int hs = period_code_hyperslots(code);
   return hs ? std::to_string(hs / 200) + " s" : "code " + std::to_string(code);
 }
+// The CCA's period code (1..11) for a slot count, or 0 if invalid/out of range.
+inline uint8_t period_code_for_slots(int slots) {
+  if (slots <= 0 || slots == 0xFFFF) return 0;
+  int hs = period_hyperslots(slots);
+  if (!hs) return 0;
+  for (int code = 1; code <= 11; code++)
+    if (period_code_hyperslots(code) == hs) return static_cast<uint8_t>(code);
+  return 0;
+}
+// The CCA's period code (1..11) for a mesh map, or 0 if invalid/out of range.
+inline uint8_t map_period_code(const std::array<uint8_t, 10> &m) {
+  return period_code_for_slots(map_period_slots(m));
+}
 
 // Setting one TAP's report period: read both settings, write each that
 // differs from the code asked for, and read both back. Marked provision,
@@ -723,7 +737,8 @@ class PeriodJob : public TableJob {
   enum class Step { read, write, check, done, failed };
   static const uint32_t WAIT_MS = 2000;
 
-  PeriodJob(const Bytes &tap_mac, uint8_t code, bool dry_run) : TableJob(tap_mac, dry_run), code_(code) {}
+  PeriodJob(const Bytes &tap_mac, uint8_t code, bool dry_run, bool only_if_unset = false)
+      : TableJob(tap_mac, dry_run), code_(code), only_if_unset_(only_if_unset) {}
 
   Request due(uint32_t, uint8_t &seq) override {
     if (finished() || waiting_) return {};
@@ -750,15 +765,17 @@ class PeriodJob : public TableJob {
           sel_ = 1;
           return;
         }
-        if (before_[0] == code_ && before_[1] == code_)
-          return finish_("the report period is already " + period_code_text(code_) + " on both: nothing written");
+        if (!needs_write_(0, before_[0]) && !needs_write_(1, before_[1]))
+          return finish_(only_if_unset_
+                             ? "the report period is already set (" + was_() + "): nothing written"
+                             : "the report period is already " + period_code_text(code_) + " on both: nothing written");
         if (dry_run_) {
           for (uint8_t s : {0, 1})
-            if (before_[s] != code_) dry_frames_.push_back({SUB_PERIOD, 0x01, s, code_});
+            if (needs_write_(s, before_[s])) dry_frames_.push_back({SUB_PERIOD, 0x01, s, code_});
           return finish_("dry run: would set the report period to " + period_code_text(code_) + " on both (now " +
                          was_() + ")");
         }
-        sel_ = before_[0] != code_ ? 0 : 1;
+        sel_ = needs_write_(0, before_[0]) ? 0 : 1;
         step_ = Step::write;
         return;
       case Step::write:
@@ -779,7 +796,7 @@ class PeriodJob : public TableJob {
         // A setting that still differs gets its own write (01 has followed
         // 00 on the bench, but not every time).
         for (uint8_t s : {0, 1}) {
-          if (now_[s] == code_) continue;
+          if (!needs_write_(s, now_[s])) continue;
           if (written_[s])
             return fail_("after the write the TAP still reads " + period_code_text(now_[s]) + ", not " +
                          period_code_text(code_));
@@ -787,7 +804,8 @@ class PeriodJob : public TableJob {
           step_ = Step::write;
           return;
         }
-        return finish_("report period " + period_code_text(code_) + " on both (was " + was_() + ")");
+        return finish_(only_if_unset_ ? "report period " + now_str_() + " (unset slots set to " + period_code_text(code_) + ")"
+                                      : "report period " + period_code_text(code_) + " on both (was " + was_() + ")");
       default: return;
     }
   }
@@ -814,7 +832,9 @@ class PeriodJob : public TableJob {
     r.provision = true;
     return r;
   }
+  bool needs_write_(uint8_t, int val) const { return only_if_unset_ ? (val == 0) : (val != code_); }
   std::string was_() const { return period_code_text(before_[0]) + " and " + period_code_text(before_[1]); }
+  std::string now_str_() const { return period_code_text(now_[0]) + " and " + period_code_text(now_[1]); }
   void fail_(const std::string &why) {
     step_ = Step::failed;
     message_ = why;
@@ -827,6 +847,7 @@ class PeriodJob : public TableJob {
   }
 
   uint8_t code_;
+  bool only_if_unset_ = false;
   uint8_t sel_ = 0;
   int before_[2] = {-1, -1};
   int now_[2] = {-1, -1};

@@ -28,6 +28,15 @@
 #ifdef USE_SWITCH
 #include "esphome/components/switch/switch.h"
 #endif
+#ifdef USE_TEXT
+#include "esphome/components/text/text.h"
+#endif
+#ifdef USE_BUTTON
+#include "esphome/components/button/button.h"
+#endif
+#ifdef USE_EVENT
+#include "esphome/components/event/event.h"
+#endif
 #include "esphome/core/preferences.h"
 
 #include "esphome/components/tigo_monitor/tigo_monitor.h"
@@ -105,6 +114,28 @@ class PvOutputSwitch : public switch_::Switch {
 };
 #endif
 
+#ifdef USE_TEXT
+class OptimizerInputText : public text::Text {
+ protected:
+  void control(const std::string &value) override { this->publish_state(value); }
+};
+#endif
+
+#ifdef USE_BUTTON
+class AddOptimizerButton : public button::Button {
+ public:
+  void set_parent(TigoMasterComponent *p) { parent_ = p; }
+
+ protected:
+  void press_action() override;
+  TigoMasterComponent *parent_ = nullptr;
+};
+#endif
+
+#ifdef USE_EVENT
+class OptimizerEvent : public event::Event {};
+#endif
+
 class TigoMasterComponent : public Component, public uart::UARTComponent {
  public:
   void set_bus(uart::UARTComponent *bus) { bus_ = bus; }
@@ -123,6 +154,7 @@ class TigoMasterComponent : public Component, public uart::UARTComponent {
     queries_ = on;
     writes_ = on && writes;
   }
+  void set_table_writes(bool on) { table_writes_ = on; }
 #ifdef USE_TEXT_SENSOR
   void set_status_sensor(text_sensor::TextSensor *s) { status_sensor_ = s; }
 #endif
@@ -146,8 +178,17 @@ class TigoMasterComponent : public Component, public uart::UARTComponent {
   MasterStatus status() const { return core_ ? core_->status() : MasterStatus{}; }
   // The owner's PV off or on; false while standing by.
   bool request_pv(bool off) { return core_ && core_->request_pv(off); }
+  // Add an optimizer by printed label (e.g. "4-123456T") or 16-hex MAC.
+  bool add_optimizer(const std::string &mac_or_label, uint16_t id = 0, bool dry_run = false, uint16_t tap = 0);
 #ifdef USE_SWITCH
   void set_pv_switch(PvOutputSwitch *s) { pv_switch_ = s; }
+#endif
+#ifdef USE_TEXT
+  void set_optimizer_input(OptimizerInputText *t) { optimizer_input_ = t; }
+  std::string optimizer_input_value() const { return optimizer_input_ != nullptr ? optimizer_input_->state : ""; }
+#endif
+#ifdef USE_EVENT
+  void set_optimizer_event(OptimizerEvent *e) { optimizer_event_ = e; }
 #endif
 
   // The UART side tigo_monitor reads: what the master read off the bus.
@@ -175,6 +216,9 @@ class TigoMasterComponent : public Component, public uart::UARTComponent {
   void on_listen_(const char *data, size_t n);
   void refresh_targets_();
   void publish_();
+  void emit_optimizer_event_(const char *event_type);
+  static bool parse_optimizer_(const std::string &mac_or_label, esphome::tigo_monitor::master::Bytes &mac,
+                               std::string &why);
 
   uart::UARTComponent *bus_ = nullptr;
   tigo_monitor::TigoMonitorComponent *monitor_ = nullptr;
@@ -182,7 +226,7 @@ class TigoMasterComponent : public Component, public uart::UARTComponent {
   uint32_t takeover_s_ = 8;
   uint16_t gateway_id_ = 0x1201;
   std::vector<uint16_t> fixed_taps_;
-  bool startup_ = false, housekeeping_ = false, queries_ = false, writes_ = false;
+  bool startup_ = false, housekeeping_ = false, queries_ = false, writes_ = false, table_writes_ = false;
 
   std::unique_ptr<UartTransport> port_;
   std::unique_ptr<MasterCore> core_;
@@ -217,6 +261,18 @@ class TigoMasterComponent : public Component, public uart::UARTComponent {
   PvState pv_to_save_;     // under pv_mu_
 #ifdef USE_SWITCH
   PvOutputSwitch *pv_switch_ = nullptr;
+#endif
+#ifdef USE_TEXT
+  OptimizerInputText *optimizer_input_ = nullptr;
+#endif
+#ifdef USE_EVENT
+  OptimizerEvent *optimizer_event_ = nullptr;
+  bool add_event_emitted_ = false;
+  int64_t last_add_started_unix_ = 0;
+  std::string last_add_mac_;
+  std::string pending_join_mac_;
+  int64_t pending_join_since_unix_ = 0;
+  int64_t last_join_at_unix_ = -1;
 #endif
 
   // The TAPs learned while standing by, in flash, so a reboot after the

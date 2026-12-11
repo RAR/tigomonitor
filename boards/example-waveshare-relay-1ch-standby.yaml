@@ -135,6 +135,14 @@ tigo_master:
     name: "Bus master takeovers"
   longest_pause:
     name: "Bus master longest pause"
+  # Optional Home Assistant entities to add optimizers from the UI.
+  # Accepts a printed Tigo label (e.g. "4-123456T") or a 16-hex MAC ("04C05B...").
+  # optimizer_input:
+  #   name: "Optimizer MAC or label"
+  # add_optimizer:
+  #   name: "Add optimizer"
+  # optimizer_event:
+  #   name: "Add optimizer event"
 
 # Reads the bus through tigo_master, which owns the UART.
 tigo_monitor:

@@ -82,6 +82,7 @@ void TigoMasterComponent::setup() {
   if (standby_)
     core_->set_standby(takeover_s_, [this](const char *d, size_t n) { on_listen_(d, n); },
                        [this] { return learned_.entries(); });
+  core_->set_table_writes(table_writes_);
   // The TAPs: the YAML's, else the ones saved; neither, the one at gateway_id.
   taps_pref_ = global_preferences->make_preference<TapsPref>(fnv1_hash("tigo_master_taps"));
   std::vector<MasterCore::TapEntry> taps;
@@ -101,6 +102,9 @@ void TigoMasterComponent::setup() {
         },
         /*guessed=*/taps.empty());
   core_->open();
+#ifdef USE_TEXT
+  if (optimizer_input_ != nullptr) optimizer_input_->publish_state("");
+#endif
   // Core 1: Wi-Fi and the network stack live on core 0. Above the ESPHome
   // loop task (priority 1), so publishing never delays a reply.
   if (xTaskCreatePinnedToCore(task_, "tigo_master", 8192, this, 5, &task_handle_, 1) != pdPASS) {
@@ -217,6 +221,84 @@ void PvOutputSwitch::write_state(bool on) {
 }
 #endif
 
+#ifdef USE_BUTTON
+void AddOptimizerButton::press_action() {
+  if (parent_ == nullptr) return;
+  parent_->add_optimizer(parent_->optimizer_input_value());
+}
+#endif
+
+bool TigoMasterComponent::parse_optimizer_(const std::string &mac_or_label, tigo_monitor::master::Bytes &mac,
+                                           std::string &why) {
+  namespace mp = tigo_monitor::master;
+  std::string trimmed;
+  for (char c : mac_or_label)
+    if (c != ' ' && c != '\t' && c != '\r' && c != '\n') trimmed += c;
+  if (trimmed.empty()) {
+    why = "give an optimizer's printed label (e.g. 4-123456T) or 16-hex MAC";
+    return false;
+  }
+  if (trimmed.find('-') != std::string::npos) {
+    if (mp::mac_of_label(trimmed, mac)) return true;
+    why = "invalid optimizer label (check for a typo in the check letter)";
+    return false;
+  }
+  std::string hex;
+  for (char c : trimmed)
+    if (c != ':') hex += c;
+  if (hex.size() == 16 && hex.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos) {
+    mac.clear();
+    for (size_t i = 0; i < 16; i += 2) mac.push_back(static_cast<uint8_t>(std::strtoul(hex.substr(i, 2).c_str(), nullptr, 16)));
+    if (!mp::label_of(mac).empty()) return true;
+    why = "not a Tigo optimizer MAC (must start with 04C05B)";
+    return false;
+  }
+  why = "give an optimizer's printed label (e.g. 4-123456T) or 16-hex MAC";
+  return false;
+}
+
+void TigoMasterComponent::emit_optimizer_event_(const char *event_type) {
+#ifdef USE_EVENT
+  if (optimizer_event_ != nullptr) optimizer_event_->trigger(event_type);
+#else
+  (void) event_type;
+#endif
+}
+
+bool TigoMasterComponent::add_optimizer(const std::string &mac_or_label, uint16_t id, bool dry_run, uint16_t tap) {
+  if (!core_) {
+    ESP_LOGE(TAG, "table add: bus master is not running");
+    emit_optimizer_event_("refused_master_stopped");
+    return false;
+  }
+  tigo_monitor::master::Bytes mac;
+  std::string why;
+  if (!parse_optimizer_(mac_or_label, mac, why)) {
+    ESP_LOGW(TAG, "table add refused (%s): %s", mac_or_label.c_str(), why.c_str());
+    emit_optimizer_event_("refused_invalid_input");
+    return false;
+  }
+  if (id != 0 && (id < 2 || id > 0x03FF)) {
+    ESP_LOGW(TAG, "table add refused (%s): id must be 0 (auto) or 0x0002..0x03FF", mac_or_label.c_str());
+    emit_optimizer_event_("refused_invalid_input");
+    return false;
+  }
+  std::set<uint16_t> avoid;
+  if (monitor_ != nullptr && core_->taps().size() > 1) {
+    for (const auto &d : monitor_->get_devices())
+      avoid.insert(static_cast<uint16_t>(strtoul(d.addr.c_str(), nullptr, 16) & 0x7FFF));
+  }
+  if (!core_->request_table_add(mac, id, dry_run, why, tap, avoid)) {
+    ESP_LOGW(TAG, "table add refused (%s): %s", tigo_monitor::master::mac_hex(mac).c_str(), why.c_str());
+    emit_optimizer_event_(classify_table_refusal(why));
+    return false;
+  }
+  ESP_LOGI(TAG, "table add started: %s (%s)%s", tigo_monitor::master::mac_hex(mac).c_str(),
+           tigo_monitor::master::label_of(mac).c_str(), dry_run ? " [dry run]" : "");
+  emit_optimizer_event_("started");
+  return true;
+}
+
 // The optimizers heard in the last day, so one removed from the roof drops
 // out by itself, as on the Pi.
 void TigoMasterComponent::refresh_targets_() {
@@ -252,6 +334,40 @@ void TigoMasterComponent::publish_() {
 #endif
 #ifdef USE_SWITCH
   if (pv_switch_ != nullptr && pv_switch_->state != !m.pv.off) pv_switch_->publish_state(!m.pv.off);
+#endif
+#ifdef USE_EVENT
+  if (optimizer_event_ != nullptr) {
+    if (m.table_edit.kind == "add" && m.table_edit.finished) {
+      bool same_job = add_event_emitted_ && m.table_edit.started_unix == last_add_started_unix_ &&
+                      m.table_edit.mac == last_add_mac_;
+      if (!same_job) {
+        add_event_emitted_ = true;
+        last_add_started_unix_ = m.table_edit.started_unix;
+        last_add_mac_ = m.table_edit.mac;
+        if (m.table_edit.ok) {
+          pending_join_mac_ = m.table_edit.mac;
+          pending_join_since_unix_ = m.table_edit.started_unix;
+          optimizer_event_->trigger("listed");
+        } else {
+          pending_join_mac_.clear();
+          optimizer_event_->trigger("failed");
+        }
+      }
+    } else {
+      add_event_emitted_ = false;
+    }
+    if (!pending_join_mac_.empty()) {
+      for (auto it = m.table_joins.rbegin(); it != m.table_joins.rend(); ++it) {
+        if (it->mac == pending_join_mac_ && it->at_unix >= pending_join_since_unix_ &&
+            it->at_unix > last_join_at_unix_) {
+          last_join_at_unix_ = it->at_unix;
+          pending_join_mac_.clear();
+          optimizer_event_->trigger(it->joined ? "joined" : "not_joined");
+          break;
+        }
+      }
+    }
+  }
 #endif
 }
 
@@ -289,6 +405,7 @@ void TigoMasterComponent::dump_config() {
   }
   ESP_LOGCONFIG(TAG, "  Bring-up: %s, housekeeping: %s, queries: %s%s", YESNO(startup_), YESNO(housekeeping_),
                 YESNO(queries_), writes_ ? " (with the CCA's two writes)" : "");
+  ESP_LOGCONFIG(TAG, "  Table writes: %s", YESNO(table_writes_));
   if (core_) {
     MasterStatus st = core_->status();
     if (st.fault != Fault::none || !st.detail.empty()) {

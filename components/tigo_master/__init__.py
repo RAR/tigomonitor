@@ -74,6 +74,7 @@ OPTIMIZER_EVENT_TYPES = [
     "listed",
     "joined",
     "not_joined",
+    "dry_run",
     "failed",
     "refused_invalid_input",
     "refused_master_stopped",

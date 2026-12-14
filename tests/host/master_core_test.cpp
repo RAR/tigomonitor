@@ -631,6 +631,7 @@ static void test_a_dry_run_sends_no_write() {
   CHECK(tap.writes.empty());
   MasterStatus s = core.status();
   CHECK(s.table_edit.finished && s.table_edit.ok && s.table_edit.dry_run);
+  CHECK(!s.table_edit.awaiting_join);  // nothing was listed, so nothing to wait for
   CHECK(s.table_edit.dry_frames.size() == 1);
   CHECK(s.table_edit.dry_frames[0] == "29" "01" "04C05B0000001234" "8004");
   CHECK(s.table_edit.kind == "add");
@@ -639,6 +640,26 @@ static void test_a_dry_run_sends_no_write() {
 
 // With the setting on: one write, and the window held open for the join
 // even though automatic discovery wants it closed.
+// Already listed and joined: nothing to write, and nothing to wait for,
+// so whoever reports the add can say it joined without a join outcome.
+static void test_a_table_add_of_a_joined_optimizer_waits_for_nothing() {
+  TableTap tap;
+  tap.records.push_back({0x04, 0xC0, 0x5B, 0x00, 0x00, 0x00, 0x12, 0x34, 0x00, 0x04});
+  MasterCore core(&tap.port, [](int, const std::string &) {}, nullptr, nullptr, GW, false, false);
+  core.set_table_writes(true);
+  CHECK(core.open());
+  std::string why;
+  CHECK(core.request_table_add(NEW_MAC, 0, false, why));
+  for (uint32_t t = 0; t < 30000; t += 50) core.tick(t);
+  CHECK(tap.writes.empty());
+  MasterStatus s = core.status();
+  CHECK(s.table_edit.finished && s.table_edit.ok && !s.table_edit.dry_run);
+  CHECK(s.table_edit.message == "already in the table at 0004, joined: nothing to write");
+  CHECK(!s.table_edit.awaiting_join);
+  CHECK(s.table_waiting.empty());
+  core.close();
+}
+
 static void test_a_table_add_writes_once_and_holds_the_window() {
   TableTap tap;
   MasterCore core(&tap.port, [](int, const std::string &) {}, nullptr, nullptr, GW, false, false);
@@ -655,6 +676,7 @@ static void test_a_table_add_writes_once_and_holds_the_window() {
   // The add is done once listed; the join is waited for apart from it.
   CHECK(s.table_edit.finished && s.table_edit.ok && s.table_edit.id == 4);
   CHECK(s.table_edit.message == "listed at 0004; waiting for it to join");
+  CHECK(s.table_edit.awaiting_join);
   CHECK(s.table_waiting.size() == 1 && s.table_waiting[0].id == 4 && s.table_waiting[0].mac == "04C05B0000001234");
   CHECK(tap.renewals > 0);
   // It joins: the TAP clears the bit; the next read finds it, and the
@@ -3470,6 +3492,7 @@ int main() {
   test_a_table_add_needs_the_setting();
   test_a_dry_run_sends_no_write();
   test_a_table_add_writes_once_and_holds_the_window();
+  test_a_table_add_of_a_joined_optimizer_waits_for_nothing();
   test_several_adds_are_waited_for_together();
   test_discovery_renews_only_while_wanted();
   test_the_owner_switch_beats_wanted();

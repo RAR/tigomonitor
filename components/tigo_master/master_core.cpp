@@ -1180,6 +1180,8 @@ void MasterCore::sync_table_status_(bool finished_now) {
     t.finished = true;
     t.ok = table_job_->ok();
     t.interrupted = !t.ok && table_job_->keep_saved();
+    t.awaiting_join = t.ok && std::string(table_job_->kind()) == "add" &&
+                      static_cast<master::TableAdd *>(table_job_.get())->awaiting_join();
     t.finished_unix = unix_now();
     table_job_running_ = false;
   }

@@ -74,6 +74,9 @@ struct TableEditStatus {
   bool finished = false;
   bool ok = false;
   bool dry_run = false;
+  // An add that listed the optimizer and is waiting for it to join: its
+  // outcome comes later in table_joins. False for one that found it joined.
+  bool awaiting_join = false;
   std::string mac;  // hex
   uint16_t id = 0;  // 0 until chosen
   int ack = -1;

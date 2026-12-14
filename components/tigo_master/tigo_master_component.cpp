@@ -344,10 +344,20 @@ void TigoMasterComponent::publish_() {
         add_event_emitted_ = true;
         last_add_started_unix_ = m.table_edit.started_unix;
         last_add_mac_ = m.table_edit.mac;
-        if (m.table_edit.ok) {
-          pending_join_mac_ = m.table_edit.mac;
-          pending_join_since_unix_ = m.table_edit.started_unix;
+        if (m.table_edit.ok && m.table_edit.dry_run) {
+          // Nothing was written, so there is no join to wait for.
+          pending_join_mac_.clear();
+          optimizer_event_->trigger("dry_run");
+        } else if (m.table_edit.ok) {
           optimizer_event_->trigger("listed");
+          if (m.table_edit.awaiting_join) {
+            pending_join_mac_ = m.table_edit.mac;
+            pending_join_since_unix_ = m.table_edit.started_unix;
+          } else {
+            // Already joined: no join outcome will follow.
+            pending_join_mac_.clear();
+            optimizer_event_->trigger("joined");
+          }
         } else {
           pending_join_mac_.clear();
           optimizer_event_->trigger("failed");

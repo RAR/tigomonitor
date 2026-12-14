@@ -579,8 +579,17 @@ static void test_map_period() {
   std::array<uint8_t, 10> m{};
   map_for_profile(14, m);
   CHECK(map_cycle_text(m) == "every 3 s");
+  CHECK(map_period_code(m) == 3);
   map_for_profile(12, m);
   CHECK(map_cycle_text(m) == "every 2 s");
+  CHECK(map_period_code(m) == 2);
+  map_for_profile(20, m);
+  CHECK(map_cycle_text(m) == "every 4 s");
+  CHECK(map_period_code(m) == 4);
+  map_for_profile(24, m);
+  CHECK(map_cycle_text(m) == "every 12 s");
+  CHECK(map_period_code(m) == 8);
+  CHECK(period_code_for_slots(0) == 0 && period_code_for_slots(0xFFFF) == 0 && period_code_for_slots(7000) == 0);
 }
 
 // After its read, the job gives the master one turn (its poll, as the CCA

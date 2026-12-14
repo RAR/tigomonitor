@@ -16,6 +16,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   counts. The bus master on either build logs each write it sends an
   optimizer. More detail is there at debug levels: on the Pi with
   `--verbose`, which is Debug logging in the Home Assistant app. (#214)
+- **An ESP32 bus master can set up a factory-fresh TAP by itself.** With
+  `initialize_tap: true` under `tigo_master`, a TAP still on its factory
+  radio settings gets a channel, PAN, network key and report period at
+  start; a TAP that is already set up keeps its radio settings. Any of
+  `channel`, `pan`, `key`, `profile` and `report_period` can be given
+  instead of chosen. One TAP only: the config is refused with more.
+  (ESP32, #217)
+- **Optimizers can be added to the TAP's table from Home Assistant.** Turn
+  on `table_writes` and add `optimizer_input`, `add_optimizer` and
+  `optimizer_event` under `tigo_master`: type a printed label (`4-123456T`)
+  or a MAC, press the button, and the event reports `listed`, then `joined`
+  or `not_joined`, or why it was refused. The relay standby example has
+  them commented out. (ESP32, #216)
 
 ### Fixed
 

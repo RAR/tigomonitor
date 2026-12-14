@@ -50,8 +50,10 @@ Only the Pi has done it on a roof.
 
 |  | ESP32 | Raspberry Pi and Linux |
 |---|---|---|
-| [Master or standby](/guides/raspberry-pi/#run-the-bus-in-the-ccas-place) | `tigo_master:` in YAML, not yet run on hardware. | Settings → Bus. The only master on one 40-panel roof since 2026-10-29. |
+| [Master or standby](/guides/raspberry-pi/#run-the-bus-in-the-ccas-place) | `tigo_master:` in YAML. Run on a bench TAP, not yet on a roof. | Settings → Bus. The only master on one 40-panel roof since 2026-10-29. |
 | Bring up the TAP, housekeeping, query the optimizers, let queries change settings | Yes, in YAML | Yes, always, running the bus |
 | Read the TAP's radio settings, open discovery only when needed | No | Yes, always, running the bus |
 | [Turn the array's output off](/guides/raspberry-pi/#turn-the-arrays-output-off) | `pv_output:`, a switch in ESPHome | A switch on System setup |
-| More than one TAP | Yes, not yet run on hardware. A standby learns them from the master it stands by for; or list them in `taps:`. | Yes, experimental. Each TAP gets its own join window and table. |
+| Give a factory-fresh TAP its radio settings | `initialize_tap: true`: at start, a TAP still on its factory settings gets a channel, PAN, network key and report period. One TAP only. | **Add a TAP** on System setup, with **Allow changes to the TAPs** on. |
+| [Add optimizers to a TAP's list](/guides/raspberry-pi/#run-the-bus-in-the-ccas-place) | Adding only: with `table_writes: true`, type a label or MAC in Home Assistant and press **Add optimizer**; an event says whether it was listed and has joined. | Add, remove and replace on System setup, with **Allow changes to the TAPs** on. |
+| More than one TAP | Yes, not yet run with two TAPs. A standby learns them from the master it stands by for; or list them in `taps:`. | Yes, experimental. Each TAP gets its own join window and table. |

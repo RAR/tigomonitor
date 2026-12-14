@@ -37,6 +37,8 @@ static void test_labels() {
   CHECK(label_of(hex("04C05B40009A57A2")) == "4-9A57A2L");
   // Made-up ones, lower case and with spaces as typed.
   CHECK(mac_of_label(" 0-1234r ", mac) && mac == hex("04C05B0000001234"));
+  CHECK(mac_of_label("4-123456T", mac) && mac == hex("04C05B4000123456"));
+  CHECK(label_of(hex("04C05B4000123456")) == "4-123456T");
   CHECK(label_of(hex("04C05B00000ABCDE")) == "0-ABCDEX");
   CHECK(label_of(hex("04C05B0000000000")) == "0-L");
   CHECK(mac_of_label("0-L", mac) && mac == hex("04C05B0000000000"));

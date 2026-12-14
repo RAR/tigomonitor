@@ -54,6 +54,8 @@ enum class Standby { off, standing_by, taking_over, active };
 const char *phase_name(Phase p);
 const char *fault_name(Fault f);
 const char *standby_name(Standby s);
+// Maps a MasterCore table-operation refusal reason to a short event key.
+const char *classify_table_refusal(const std::string &why);
 
 // The PV switch's state (tigo_master.h's PvSwitch): what the owner asked for,
 // or, heard, what another master last told the TAP. Saved by the caller, and
@@ -72,6 +74,9 @@ struct TableEditStatus {
   bool finished = false;
   bool ok = false;
   bool dry_run = false;
+  // An add that listed the optimizer and is waiting for it to join: its
+  // outcome comes later in table_joins. False for one that found it joined.
+  bool awaiting_join = false;
   std::string mac;  // hex
   uint16_t id = 0;  // 0 until chosen
   int ack = -1;

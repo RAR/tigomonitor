@@ -60,6 +60,12 @@ CONF_STARTUP = "startup"
 CONF_HOUSEKEEPING = "housekeeping"
 CONF_QUERIES = "queries"
 CONF_OPTIMIZER_WRITES = "optimizer_writes"
+CONF_INITIALIZE_TAP = "initialize_tap"
+CONF_CHANNEL = "channel"
+CONF_PAN = "pan"
+CONF_KEY = "key"
+CONF_PROFILE = "profile"
+CONF_REPORT_PERIOD = "report_period"
 CONF_PROBLEM = "problem"
 CONF_DISCOVERY_REMAINING = "discovery_remaining"
 CONF_TAKEOVERS = "takeovers"
@@ -91,6 +97,73 @@ def _unique_taps(value):
     return value
 
 
+def _pan_id(value):
+    value = cv.hex_int(value)
+    if not 1 <= value <= 0xFFFE:
+        raise cv.Invalid("a PAN id must be 0x0001-0xFFFE")
+    return value
+
+
+def _network_key(value):
+    s = cv.string_strict(value).strip().replace(" ", "")
+    if len(s) != 32:
+        raise cv.Invalid("a network key is 16 bytes (32 hex digits)")
+    try:
+        raw = bytes.fromhex(s)
+    except ValueError as err:
+        raise cv.Invalid("a network key must be 32 hex digits") from err
+    if all(b == 0 for b in raw):
+        raise cv.Invalid("a network key cannot be all-zero")
+    return list(raw)
+
+
+_PROFILE_MIN_PERIOD = {40: 2, 75: 3, 120: 4, 300: 8}
+
+
+def _validate_initialize_tap_period(config):
+    profile = config.get(CONF_PROFILE)
+    period = config.get(CONF_REPORT_PERIOD)
+    if profile is not None and period is not None:
+        min_period = _PROFILE_MIN_PERIOD[profile]
+        if period < min_period:
+            raise cv.Invalid(
+                f"report_period {period} is shorter than profile {profile}'s map period ({min_period})"
+            )
+    return config
+
+
+INITIALIZE_TAP_SCHEMA = cv.All(
+    cv.Schema(
+        {
+            cv.Optional(CONF_CHANNEL): cv.int_range(min=11, max=26),
+            cv.Optional(CONF_PAN): _pan_id,
+            cv.Optional(CONF_KEY): _network_key,
+            cv.Optional(CONF_PROFILE): cv.one_of(40, 75, 120, 300, int=True),
+            cv.Optional(CONF_REPORT_PERIOD): cv.int_range(min=1, max=11),
+        }
+    ),
+    _validate_initialize_tap_period,
+)
+
+
+def _initialize_tap(value):
+    if isinstance(value, bool):
+        if not value:
+            return None
+        return INITIALIZE_TAP_SCHEMA({})
+    if isinstance(value, dict):
+        return INITIALIZE_TAP_SCHEMA(value)
+    raise cv.Invalid(
+        "initialize_tap must be true, false, or a mapping of radio settings (channel, pan, key, profile, report_period)"
+    )
+
+
+def _initialize_tap_single_tap(config):
+    if config.get(CONF_INITIALIZE_TAP) is not None and len(config.get(CONF_TAPS, [])) > 1:
+        raise cv.Invalid("initialize_tap does not support multiple TAPs")
+    return config
+
+
 def _writes_need_queries(config):
     if config[CONF_OPTIMIZER_WRITES] and not config[CONF_QUERIES]:
         raise cv.Invalid(f"{CONF_OPTIMIZER_WRITES} needs {CONF_QUERIES}: the writes follow the queries' answers")
@@ -117,6 +190,7 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_HOUSEKEEPING, default=False): cv.boolean,
             cv.Optional(CONF_QUERIES, default=False): cv.boolean,
             cv.Optional(CONF_OPTIMIZER_WRITES, default=False): cv.boolean,
+            cv.Optional(CONF_INITIALIZE_TAP): _initialize_tap,
             # What tigo_monitor's check reads off the uart it is given: the bus's.
             cv.Optional(CONF_BAUD_RATE, default=38400): cv.one_of(38400, int=True),
             cv.Optional(CONF_DATA_BITS, default=8): cv.one_of(8, int=True),
@@ -156,6 +230,7 @@ CONFIG_SCHEMA = cv.All(
     cv.only_on_esp32,
     cv.only_with_framework("esp-idf"),
     _writes_need_queries,
+    _initialize_tap_single_tap,
 )
 
 
@@ -212,6 +287,18 @@ async def to_code(config):
     cg.add(var.set_startup(config[CONF_STARTUP]))
     cg.add(var.set_housekeeping(config[CONF_HOUSEKEEPING]))
     cg.add(var.set_queries(config[CONF_QUERIES], config[CONF_OPTIMIZER_WRITES]))
+    if config.get(CONF_INITIALIZE_TAP) is not None:
+        init_cfg = config[CONF_INITIALIZE_TAP]
+        cg.add(
+            var.set_initialize_tap(
+                True,
+                init_cfg.get(CONF_CHANNEL, 0),
+                init_cfg.get(CONF_PAN, 0),
+                init_cfg.get(CONF_PROFILE, 0),
+                init_cfg.get(CONF_KEY, []),
+                init_cfg.get(CONF_REPORT_PERIOD, 0),
+            )
+        )
     if CONF_STATUS in config:
         cg.add(var.set_status_sensor(await text_sensor.new_text_sensor(config[CONF_STATUS])))
     if CONF_PROBLEM in config:

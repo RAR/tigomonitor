@@ -30,6 +30,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or `not_joined`, or why it was refused. The relay standby example has
   them commented out. (ESP32, #216)
 
+### Changed
+
+- **ESP32 builds are now tested on ESPHome 2026.12.** There `version:
+  recommended` means ESP-IDF 6.1.1 instead of 5.5.4; the monitor, the BLE
+  test config and the relay standby all compile on it, and the reference rig
+  has run it since 2026-12-16 (40 optimizers, heap unchanged). Nothing to
+  change in your config. Two ESPHome notes: going back to 2026.11 or older
+  afterwards resets small saved settings, and ESPHome 2026.12 devices need
+  Home Assistant 2026.9 or later.
+
 ### Fixed
 
 - **A node you removed came back after a reboot.** Saving the node table

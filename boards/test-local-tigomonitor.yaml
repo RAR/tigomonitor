@@ -1,4 +1,5 @@
-# Local compile-verification target (AtomS3R, recommended IDF 5.5.4).
+# Local compile-verification target (AtomS3R, `version: recommended`: ESP-IDF
+# 6.1.1 on ESPHome 2026.12).
 # Builds the in-repo components/ source to verify changes compile.
 #   esphome compile boards/test-local-tigomonitor.yaml
 packages:

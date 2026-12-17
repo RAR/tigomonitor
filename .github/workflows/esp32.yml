@@ -27,7 +27,7 @@ jobs:
         # components/. relay-standby: tigo_master, from the standby example.
         config: [test-local-tigomonitor, relay-standby]
     env:
-      ESPHOME_VERSION: '2026.10.1'
+      ESPHOME_VERSION: '2026.12.0'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

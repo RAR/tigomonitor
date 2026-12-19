@@ -1,0 +1,36 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "description": "Set up TigoMonitor, so the TigoMonitor app can reach the CCA through Home Assistant's Bluetooth, ESPHome proxies included?"
+      },
+      "hassio_confirm": {
+        "description": "Set up TigoMonitor, so the TigoMonitor app can reach the CCA through Home Assistant's Bluetooth?"
+      }
+    },
+    "abort": {
+      "already_configured": "TigoMonitor is already set up.",
+      "single_instance_allowed": "TigoMonitor is already set up."
+    }
+  },
+  "services": {
+    "cca_scan": {
+      "name": "Find Tigo CCAs",
+      "description": "Lists the Tigo CCAs Home Assistant's Bluetooth hears, for the TigoMonitor app."
+    },
+    "cca_request": {
+      "name": "Ask the CCA",
+      "description": "Sends the CCA the commands the TigoMonitor app's CCA page uses, and returns its replies.",
+      "fields": {
+        "mac": {
+          "name": "CCA address",
+          "description": "The CCA's Bluetooth address. Without one, the CCA heard loudest."
+        },
+        "commands": {
+          "name": "Commands",
+          "description": "The commands, each with its parameters already encoded."
+        }
+      }
+    }
+  }
+}

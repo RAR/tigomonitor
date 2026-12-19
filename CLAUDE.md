@@ -40,7 +40,7 @@ cd site && npm test
 ```
 
 - Host tests live in `tests/host/`. A new test must also be added to the list in `linux/scripts/build.sh`, or nothing runs it.
-- CI runs three workflows: `.github/workflows/pi.yml` (the host tests, the e2e scripts, the .deb and the image), `esp32.yml` (`esphome compile` of `test-local-tigomonitor` and the relay standby) and `pages.yml` (the docs site).
+- CI runs four workflows: `.github/workflows/pi.yml` (the host tests, the e2e scripts, the .deb and the image), `esp32.yml` (`esphome compile` of `test-local-tigomonitor` and the relay standby), `ha-integration.yml` (hassfest, HACS's checks and `pytest tests/ha_integration` for the TigoMonitor integration) and `pages.yml` (the docs site).
 - Hardware behaviour (frame loss, heap, flash timing) is checked on the rig by hand, and measured, not assumed.
 
 ## Architecture
@@ -57,6 +57,7 @@ cd site && npm test
 - **`components/tigo_master/`** — an ESP32 bus master or standby (`master_core.cpp` is also built into the host tests)
 - **`linux/`** — `tigomonitord`: `src/` is the daemon, `scripts/` the build and e2e tests, `packaging/` the .deb, `Dockerfile` the image
 - **`ha-app/`** (with `repository.yaml` at the root) — the Home Assistant app: a thin layer on the released image (`build.yaml`) whose `run.sh` starts the daemon with `--state-dir /data --trust-ingress 172.30.32.2` and offers HA's MQTT broker once
+- **`custom_components/tigomonitor/`** (with `hacs.json` at the root) — the TigoMonitor integration, from HACS: runs CCA sessions over Home Assistant's Bluetooth (proxies included) for the app, which calls its admin services `cca_scan` and `cca_request` through the Supervisor (`--ha-bluetooth`, `linux/src/cca_ha.h`). `protocol.py` copies `tigo_cca_ble_protocol.h`, so a change to one changes the other; `tests/host/ha_integration_protocol_test.py` holds them to the same vectors
 
 ### Three-File Config Pattern
 
@@ -117,6 +118,6 @@ Fuzzy barcode matching (`match_barcode()`): compares last 6 chars of UART-discov
 
 1. Update `CHANGELOG.md` under `## [Unreleased]` (group by Added/Fixed/Changed/Removed).
 2. Move the `## [Unreleased]` entries under a new `## [X.Y.Z]` heading, create an annotated tag `vX.Y.Z`, push, and create the GitHub release.
-3. Set `ha-app/config.yaml`'s `version` and `ha-app/build.yaml`'s image tags to `X.Y.Z` in the release commit, and add the app's entry for it to the top of `ha-app/CHANGELOG.md` under a bare `## X.Y.Z` heading: Home Assistant's update dialog shows it, and matches only that form (`tests/host/ha_app_test.py` fails if any of these disagree). Home Assistant offers the update as soon as `main` has it and then pulls the tag's images, so push the tag first and let CI publish them before `main` moves.
+3. Set `ha-app/config.yaml`'s `version`, `ha-app/build.yaml`'s image tags and `custom_components/tigomonitor/manifest.json`'s `version` to `X.Y.Z` in the release commit, and add the app's entry for it to the top of `ha-app/CHANGELOG.md` under a bare `## X.Y.Z` heading: Home Assistant's update dialog shows it, and matches only that form (`tests/host/ha_app_test.py` fails if any of these disagree). Home Assistant offers the update as soon as `main` has it and then pulls the tag's images, so push the tag first and let CI publish them before `main` moves.
 
 (There is no version constant to bump: the tag is the version. The Pi's CI builds it from `git describe`. The ESP32 works it out at compile time in `components/tigo_server/build_version.py`, from the `ref:` its config pinned. Both report it as `tigomonitor_version` in `/api/status`, and the sidebar shows it. ESPHome's own version stays in `esphome_version`.)

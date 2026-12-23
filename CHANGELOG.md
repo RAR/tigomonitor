@@ -42,6 +42,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A new TAP that ships on a real channel is recognised as new.** TAPs
+  on H1.0006 firmware (2023) arrive on channel 11 with no network key,
+  where earlier ones arrive on channel 0. `initialize_tap` skipped them as
+  already set up, so their optimizers never joined; it now gives them a
+  network, and an optimizer joined about 30 s later on a bench TAP. With
+  several TAPs, such a TAP now shows as on its factory settings, isn't
+  named in the other TAPs' networks, and its key doesn't count against
+  theirs. (#224, #227)
+
 - **A node you removed came back after a reboot.** Saving the node table
   rewrote only as many slots as the table now fills, so the old last record
   stayed in flash and the next boot read it back: the removed node returned,

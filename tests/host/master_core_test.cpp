@@ -3014,6 +3014,30 @@ static void test_initialize_tap_provisions_factory_tap() {
   core.close();
 }
 
+// initialize_tap: a TAP on a valid channel (e.g. 11) with an all-zero key
+// (observed on H1.0006) is still uninitialized and must be provisioned.
+static void test_initialize_tap_provisions_zero_key_on_valid_channel() {
+  MultiTap bus;
+  bus.taps = {{0x1201, 1}};
+  auto radio = factory_radio();
+  radio.channel = 11;
+  radio.pan = 0x1234;
+  radio.key.fill(0);
+  give_radio(bus, 0x1201, radio);
+  MasterCore core(&bus.port, [](int, const std::string &) {}, nullptr, nullptr, 0x1201, false, /*startup=*/false);
+  MasterCore::InitializeTapConfig cfg;
+  cfg.enabled = true;
+  core.set_initialize_tap(cfg);
+  CHECK(core.open());
+  run_for(core, 0, 20000, 50);
+  const auto *t = bus.at(0x1201);
+  CHECK(t->cfg.channel == 15);
+  CHECK(t->cfg.pan == 0x0001);
+  CHECK(std::none_of(t->cfg.key.begin(), t->cfg.key.end(), [](uint8_t b) { return b == 0x00 || b == 0xFF; }));
+  CHECK(core.status().table_edit.finished && core.status().table_edit.ok);
+  core.close();
+}
+
 // initialize_tap with overrides: uses configured channel, PAN, profile, and key.
 static void test_initialize_tap_respects_overrides() {
   MultiTap bus;
@@ -3855,6 +3879,7 @@ int main() {
   test_a_pv_request_clears_the_last_confirmation();
   test_classify_table_refusal_matches_real_refusals();
   test_initialize_tap_provisions_factory_tap();
+  test_initialize_tap_provisions_zero_key_on_valid_channel();
   test_initialize_tap_respects_overrides();
   test_initialize_tap_bypasses_initialized_tap();
   test_initialize_tap_rejects_multiple_taps();

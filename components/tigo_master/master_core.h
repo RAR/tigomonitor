@@ -648,7 +648,7 @@ class MasterCore {
     bool bad_channel = b.channel < esphome::tigo_monitor::master::CHANNEL_MIN ||
                        b.channel > esphome::tigo_monitor::master::CHANNEL_MAX;
     bool zero_key = std::all_of(b.key.begin(), b.key.end(), [](uint8_t k) { return k == 0; });
-    return bad_channel && zero_key;
+    return bad_channel || zero_key;
   }
   void maybe_initialize_tap_(Tap &t);
   void maybe_initialize_period_(Tap &t);

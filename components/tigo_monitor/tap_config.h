@@ -57,6 +57,7 @@
 #include "table_edit.h"
 #include "tigo_master.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -271,6 +272,14 @@ inline bool map_for_profile(uint8_t first, std::array<uint8_t, 10> &out) {
   return true;
 }
 
+// Settings that hold a network: a channel networks use and a key. A new
+// TAP holds none: a G8 ships on channel 0 with an all-zero key, an H1.0006
+// on channel 11 with an all-zero key (2026-12-22), so the key decides.
+inline bool has_network(const RadioBlock &b) {
+  return b.channel >= CHANNEL_MIN && b.channel <= CHANNEL_MAX &&
+         std::any_of(b.key.begin(), b.key.end(), [](uint8_t k) { return k != 0; });
+}
+
 // The shape the gate allows: a whole block on a channel the TAP takes.
 inline bool is_radio_block_ok(const Bytes &block) {
   if ((block.size() != RADIO_BLOCK_SIZE && block.size() != RADIO_BLOCK_WIDE) || block[0] != 0) return false;
@@ -482,9 +491,9 @@ class ProvisionJob : public TableJob {
         block_.wide = now.wide;
         block_.extra = now.extra;
         turn_ = true;
-        // Keeping a network the TAP doesn't have (its factory settings,
-        // channel 0): nothing to keep, and the write would be refused.
-        if (block_.keep_network && !block_.new_channel && (now.channel < CHANNEL_MIN || now.channel > CHANNEL_MAX))
+        // Keeping a network the TAP doesn't have (its factory settings:
+        // channel 0, or no key): nothing to keep.
+        if (block_.keep_network && !block_.new_channel && !has_network(now))
           return fail_("the TAP is still on its factory settings (channel " + std::to_string(now.channel) +
                        "); Add a TAP gives it a network of its own first");
         if (block_.keep_network) {

@@ -1800,6 +1800,32 @@ static void test_a_factory_tap_holds_no_key() {
   core.close();
 }
 
+// A TAP that ships on a real channel with no key (H1.0006: channel 11,
+// all-zero key) is on its factory settings too: its zero key isn't a
+// network, so the real TAP beside it is "alone", not "different", and it
+// is named in nobody's 0xE1.
+static void test_a_zero_key_tap_on_a_real_channel_holds_no_key() {
+  MultiTap bus;
+  bus.taps = {{0x1201, 1}, {0x1202, 2}};
+  give_radio(bus, 0x1201, radio(15, 0x7E21, 0x30));
+  mp::RadioBlock h1 = factory_radio();
+  h1.channel = 11;
+  give_radio(bus, 0x1202, h1);
+  MasterCore core(&bus.port, [](int, const std::string &) {}, nullptr, nullptr, 0x1201, false, true);
+  core.set_taps({{0x1201, {}}, {0x1202, {}}});
+  core.set_known_networks(true);
+  core.set_table_writes(true);
+  CHECK(core.open());
+  run_for(core, 0, 20000, 50);
+  CHECK(core.status().taps[0].key == "alone");
+  CHECK(core.status().taps[1].key == "factory");
+  CHECK(bus.at(0x1201)->e1.empty());
+  std::string why;
+  CHECK(!core.request_provision(tap_mac(2), rekey_block(), false, false, why));
+  CHECK(why.find("factory settings") != std::string::npos);
+  core.close();
+}
+
 // I5: two real TAPs on one key and two new ones on factory settings: the
 // real ones read "same", and adding a new one takes their key.
 static void test_two_new_taps_on_factory_settings() {
@@ -3836,6 +3862,7 @@ int main() {
   test_known_networks_skip_a_tap_on_factory_settings();
   test_one_tap_is_alone_without_a_read();
   test_a_factory_tap_holds_no_key();
+  test_a_zero_key_tap_on_a_real_channel_holds_no_key();
   test_two_new_taps_on_factory_settings();
   test_a_missed_settings_read_is_tried_again();
   test_a_tap_read_late_is_named_to_the_others();

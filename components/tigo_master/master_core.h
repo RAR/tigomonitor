@@ -645,10 +645,7 @@ class MasterCore {
     return read_tap_config_ || initialize_tap_.enabled || (known_networks_ && taps_.size() > 1);
   }
   static bool is_factory_radio_(const esphome::tigo_monitor::master::RadioBlock &b) {
-    bool bad_channel = b.channel < esphome::tigo_monitor::master::CHANNEL_MIN ||
-                       b.channel > esphome::tigo_monitor::master::CHANNEL_MAX;
-    bool zero_key = std::all_of(b.key.begin(), b.key.end(), [](uint8_t k) { return k == 0; });
-    return bad_channel || zero_key;
+    return !esphome::tigo_monitor::master::has_network(b);
   }
   void maybe_initialize_tap_(Tap &t);
   void maybe_initialize_period_(Tap &t);
@@ -669,12 +666,10 @@ class MasterCore {
   // every TAP owed an 0xE1 if this TAP's network is new or changed.
   void take_config_reply_(Tap &t, const esphome::tigo_monitor::master::Frame &reply);
   bool known_waiting_logged_ = false;
-  // A TAP with a network: settings read, on a channel networks use. One on
-  // its factory settings (channel 0) holds no key worth sharing.
-  static bool has_network_(const Tap &t) {
-    return t.radio && t.radio->channel >= esphome::tigo_monitor::master::CHANNEL_MIN &&
-           t.radio->channel <= esphome::tigo_monitor::master::CHANNEL_MAX;
-  }
+  // A TAP with a network: settings read, on a channel networks use, with a
+  // key. One on its factory settings (channel 0, or no key) holds no key
+  // worth sharing.
+  static bool has_network_(const Tap &t) { return t.radio && esphome::tigo_monitor::master::has_network(*t.radio); }
   bool send_41_ = true;
   bool learn_taps_ = false;
   bool learn_guessed_ = false;  // the list is still the gateway_id guess

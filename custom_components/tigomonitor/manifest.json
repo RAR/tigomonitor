@@ -1,0 +1,14 @@
+{
+  "domain": "tigomonitor",
+  "name": "TigoMonitor",
+  "codeowners": ["@RAR"],
+  "config_flow": true,
+  "dependencies": ["bluetooth_adapters"],
+  "documentation": "https://tigomonitor.overwattlabs.com/guides/raspberry-pi/#the-tigomonitor-integration",
+  "integration_type": "service",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/RAR/tigomonitor/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "2.5.2"
+}

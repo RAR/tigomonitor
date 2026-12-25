@@ -754,23 +754,41 @@ void HttpServer::routes_() {
       auto h = ctx_.cca_http.view();
       if (h.epoch == 0 && !h.busy) ctx_.cca_http.request_refresh(ip);  // first look, as the firmware queries
       int64_t age = h.epoch ? std::max<int64_t>(0, time(nullptr) - h.epoch) : 0;
-      send_json(res, {{"cca_ip", ip},
-                      {"last_sync_seconds_ago", age},
-                      {"device_info", h.device_info.empty() ? "{}" : h.device_info},
-                      {"network_info", "{}"}});
+      json out = {{"cca_ip", ip},
+                  {"last_sync_seconds_ago", age},
+                  {"device_info", h.device_info.empty() ? "{}" : h.device_info},
+                  {"network_info", "{}"},
+                  {"route", "http"}};
+      std::string ha = ctx_.cca.view().ha_integration;
+      if (!ha.empty()) out["ha_integration"] = ha;
+      send_json(res, out);
       return;
     }
     auto v = ctx_.cca.view();
+    // On the Home Assistant route, a page looking while there's no adapter
+    // asks again, as an action would: the integration updated in HACS, or a
+    // proxy back, shows on its next poll without a click.
+    if (!v.adapter && !v.ha_integration.empty()) ctx_.cca.request_probe();
     std::string info = v.device_info;
     // A refresh that failed after the last good one shows its reason, which
     // the page treats as the end of a refresh; otherwise the cached copy.
     if (!v.adapter || (v.info_failed_epoch > v.info_epoch && !v.busy))
       info = json({{"error", v.error.empty() ? "Bluetooth is not available" : v.error}}).dump();
     int64_t age = v.info_epoch ? std::max<int64_t>(0, time(nullptr) - v.info_epoch) : 0;
-    send_json(res, {{"cca_ip", v.active_mac.empty() ? "BLE (nearest CCA)" : "BLE " + v.active_mac},
-                    {"last_sync_seconds_ago", age},
-                    {"device_info", info.empty() ? "{}" : info},
-                    {"network_info", v.network_info.empty() ? "{}" : v.network_info}});
+    // Which way the CCA is reached, said only where there's a choice: in
+    // the Home Assistant app.
+    std::string target = v.active_mac.empty() ? "BLE (nearest CCA)" : "BLE " + v.active_mac;
+    if (v.route == "home_assistant")
+      target += " through Home Assistant" + (v.source.empty() ? "" : " (" + v.source + ")");
+    else if (!v.ha_integration.empty())
+      target += " \u00b7 this machine's Bluetooth";
+    json out = {{"cca_ip", target},
+                {"last_sync_seconds_ago", age},
+                {"device_info", info.empty() ? "{}" : info},
+                {"network_info", v.network_info.empty() ? "{}" : v.network_info},
+                {"route", v.route}};
+    if (!v.ha_integration.empty()) out["ha_integration"] = v.ha_integration;
+    send_json(res, out);
   });
   auto refresh = [this, cca_unavailable](const httplib::Request &, httplib::Response &res) {
     std::string ip = ctx_.current_settings().cca_ip;
@@ -788,7 +806,7 @@ void HttpServer::routes_() {
     json devices = json::array();
     int64_t now = time(nullptr);
     for (const auto &h : v.hits)
-      devices.push_back({{"mac", h.mac}, {"rssi", h.rssi}, {"name", h.name}, {"age_s", now - h.seen}});
+      devices.push_back({{"mac", h.mac}, {"rssi", h.rssi}, {"name", h.name}, {"age_s", now - h.seen}, {"source", h.source}});
     // No YAML on the Pi: without a saved CCA, the nearest one is used.
     return json({{"active_mac", v.active_mac}, {"yaml_mac", ""}, {"saved", !v.saved_mac.empty()},
                  {"devices", devices}});

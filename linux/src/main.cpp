@@ -73,6 +73,9 @@ static void usage() {
                "  --tls-key FILE    its private key\n"
                "  --trust-ingress ADDR  requests from ADDR (Home Assistant's ingress proxy,\n"
                "                    which signs users in itself) need no sign-in here\n"
+               "  --ha-bluetooth    the CCA page through Home Assistant's Bluetooth while it has\n"
+               "                    the TigoMonitor integration (the Home Assistant app; the\n"
+               "                    Supervisor's token from SUPERVISOR_TOKEN)\n"
                "  --dangerous-options on|off  Settings > Bus's dangerous options, overriding\n"
                "                    settings.json (the Home Assistant app's Configuration)\n"
                "  --watchdog S      without systemd's watchdog, exit if the main loop stops\n"
@@ -184,6 +187,7 @@ int main(int argc, char **argv) {
   std::string serial_override, replay, capture;
   std::string tls_cert_override, tls_key_override;
   std::string trusted_ingress;
+  bool ha_bluetooth = false;
   int dangerous_override = -1;  // -1: from settings.json, else 0 or 1
   double speed = 1.0;
   int watchdog_s = 60;
@@ -203,6 +207,7 @@ int main(int argc, char **argv) {
     else if (a == "--tls-cert") tls_cert_override = next();
     else if (a == "--tls-key") tls_key_override = next();
     else if (a == "--trust-ingress") trusted_ingress = next();
+    else if (a == "--ha-bluetooth") ha_bluetooth = true;
     else if (a == "--dangerous-options") {
       const std::string v = next();
       if (v != "on" && v != "off") {
@@ -557,6 +562,12 @@ int main(int argc, char **argv) {
   History history(state_dir + "/history.db");
   history.open();
   CcaBle cca(state_dir + "/cca.json");
+  if (ha_bluetooth) {
+    const char *token = std::getenv("SUPERVISOR_TOKEN");
+    const char *base = std::getenv("TIGOD_HA_API");  // tests: a mock Supervisor
+    if (!token || !*token) LOGI("cca: --ha-bluetooth without SUPERVISOR_TOKEN; using this machine's Bluetooth");
+    else cca.use_home_assistant(base && *base ? base : "http://supervisor/core/api", token);
+  }
   cca.start();
   Topology topology(state_dir + "/topology.json");
   topology.load();
